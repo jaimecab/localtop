@@ -1,5 +1,10 @@
 # localtop
 
+[![CI](https://github.com/jaimecab/localtop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jaimecab/localtop/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/jaimecab/localtop)](https://github.com/jaimecab/localtop/releases/latest)
+[![crates.io](https://img.shields.io/crates/v/localtop-cli)](https://crates.io/crates/localtop-cli)
+[![License](https://img.shields.io/crates/l/localtop-cli)](LICENSE)
+
 ![localtop mock demo showing 14 orphan MCP processes, a dry run and simulated cleanup from 7.7 to 2.1 GiB](docs/localtop.gif)
 
 A cross-platform, single-binary (`< 5 MB`, no `tokio`, zero shellouts) daily **local AI resource control plane** for macOS, Linux, and Windows, with a fail-closed `reap` subcommand for verified orphan MCP cleanup.
@@ -61,12 +66,41 @@ Wrapper PIDs are displayed for context and excluded from automatic termination. 
 
 ## Install
 
-With Cargo installed, run:
+Choose one installation method.
+
+**Homebrew** (macOS, Apple Silicon or Intel)
+
+```sh
+brew install jaimecab/tap/localtop
+```
+
+**Cargo** (build from source)
 
 ```sh
 cargo install localtop-cli
-localtop --mock
 ```
+
+**cargo-binstall** (prebuilt archives)
+
+```sh
+cargo binstall localtop-cli
+```
+
+The published 0.1.0 crate predates the archive metadata. For that version use the explicit [release downloads](https://github.com/jaimecab/localtop/releases/latest) or allow a Cargo build fallback.
+
+**Linux x64 and macOS**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jaimecab/localtop/main/scripts/install.sh | sh
+```
+
+**Windows x64 PowerShell**
+
+```powershell
+irm https://raw.githubusercontent.com/jaimecab/localtop/main/scripts/install.ps1 | iex
+```
+
+Review the [shell](scripts/install.sh) or [PowerShell](scripts/install.ps1) script before running it. Both verify the archive against the release SHA-256 manifest and install to `$HOME/.local/bin`. Add it to PATH or set `LOCALTOP_BIN_DIR` to choose another directory.
 
 ## Usage
 

@@ -51,12 +51,12 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }} -p localtop-cli
 
-      - name: Enforce < 5 MB binary size
+      - name: Enforce < 2 MiB binary size
         shell: bash
         run: |
           BIN="target/${{ matrix.target }}/release/${{ matrix.bin }}"
           SIZE=$(wc -c < "$BIN")
-          MAX=$((5 * 1024 * 1024))
+          MAX=$((2 * 1024 * 1024))
           echo "Binary size: $SIZE bytes (limit: $MAX bytes)"
           test "$SIZE" -lt "$MAX"
 
@@ -107,3 +107,27 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
+
+      - uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          path: source
+          persist-credentials: false
+
+      - name: Update Homebrew tap when configured
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then exit 0; fi
+          test "$(gh api user --jq .login)" = jaimecab
+          gh auth setup-git
+          gh repo clone jaimecab/homebrew-tap tap
+          python3 source/scripts/update-tap.py tap/Formula/localtop.rb dist/SHA256SUMS.txt "$GITHUB_REF_NAME"
+          cd tap
+          git config user.name jaimecab
+          git config user.email 72805181+jaimecab@users.noreply.github.com
+          git add Formula/localtop.rb
+          git diff --cached --quiet && exit 0
+          git commit -m "Update localtop to $GITHUB_REF_NAME"
+          git push origin main
