@@ -60,6 +60,15 @@ jobs:
           echo "Binary size: $SIZE bytes (limit: $MAX bytes)"
           test "$SIZE" -lt "$MAX"
 
+      - name: Verify native release version and mock output
+        if: github.event_name == 'push' && matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin }}"
+          test "$("$BIN" --version)" = "localtop ${GITHUB_REF_NAME#v}"
+          "$BIN" status --short --mock
+          "$BIN" --mock --once
+
       - name: Package archive (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash

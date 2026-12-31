@@ -4,6 +4,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
 ### Added
 
 - Process detection for Gemini CLI, Windsurf/Cascade, VS Code, Cline, Roo Code and LM Studio.
@@ -18,5 +20,6 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Ollama model monitoring and Windows WDDM shared memory warnings.
 - Mock sessions, JSON snapshots and opt-in orphan cleanup with a dry run by default.
 
-[Unreleased]: https://github.com/jaimecab/localtop/compare/v0.1.0...main
+[Unreleased]: https://github.com/jaimecab/localtop/compare/v0.2.0...main
+[0.2.0]: https://github.com/jaimecab/localtop/releases/tag/v0.2.0
 [0.1.0]: https://github.com/jaimecab/localtop/releases/tag/v0.1.0

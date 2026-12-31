@@ -11,11 +11,11 @@
 
 The stable release monitors Claude Code, Codex CLI, Cursor, OpenCode, Ollama and WSL2. It groups wrappers such as `cmd → npx → node` with their workers. `EXPOSED` means a wildcard bind, which does not establish internet reachability.
 
-**On main, pending release** — Gemini CLI, Windsurf/Cascade, VS Code, Cline, Roo Code and LM Studio detection, a process inspector and [status bar output](#status-bars). Build this preview from a checkout with `cargo install --locked --path crates/localtop-cli`. The release installers below still deliver the stable version.
+[Version 0.2.0](https://github.com/jaimecab/localtop/releases/tag/v0.2.0) adds Gemini CLI, Windsurf/Cascade, VS Code, Cline, Roo Code and LM Studio detection, a process inspector and [status bar output](#status-bars).
 
 ## Privacy
 
-The monitor runs locally without telemetry. It uses OS process metadata, listener tables and loopback APIs. It does not open chat logs, prompt files or project files. OS command lines can contain sensitive text. The preview keeps launch prefixes for classification, hides argument values in reports and masks directory components. Review names and port information before sharing a snapshot.
+The monitor runs locally without telemetry. It uses OS process metadata, listener tables and loopback APIs. It does not open chat logs, prompt files or project files. OS command lines can contain sensitive text. localtop keeps launch prefixes for classification, hides argument values in reports and masks directory components. Review names and port information before sharing a snapshot.
 
 ## Architecture
 
@@ -26,8 +26,8 @@ The monitor runs locally without telemetry. It uses OS process metadata, listene
 - **macOS:** `sysinfo` process collector with `launchd` reparent detection; unavailable per-process VRAM renders honestly as `—` (never `0 MB`).
 - **Ollama probe:** Synchronous `ureq` GET to `http://127.0.0.1:11434/api/ps` with a strict `150 ms` timeout.
 
-- **LM Studio (main)** — `localtop --lm-studio` optionally counts models at `127.0.0.1:1234/v1/models` with a 140 ms timeout and no redirects. Requires a recognized server listening on IPv4 loopback or a wildcard address. No API credentials are used. Process detection works without this flag.
-- **Editor attribution (main)** — Workers inherit their live host. Cline and Roo Code are shown separately when their launcher or extension entry point is visible. Shared extension hosts without a distinct signature appear under VS Code.
+- **LM Studio** — `localtop --lm-studio` optionally counts models at `127.0.0.1:1234/v1/models` with a 140 ms timeout and no redirects. Requires a recognized server listening on IPv4 loopback or a wildcard address. No API credentials are used. Process detection works without this flag.
+- **Editor attribution** — Workers inherit their live host. Cline and Roo Code are shown separately when their launcher or extension entry point is visible. Shared extension hosts without a distinct signature appear under VS Code.
 
 ## Fail-Closed Safety Contract
 
@@ -63,19 +63,13 @@ Choose one installation method.
 brew install jaimecab/tap/localtop
 ```
 
-**Cargo** (build from source)
+**Cargo** (build v0.2.0 directly from the GitHub tag)
 
 ```sh
-cargo install localtop-cli
+cargo install --locked --git https://github.com/jaimecab/localtop.git --tag v0.2.0 localtop-cli
 ```
 
-**cargo-binstall** (prebuilt archives)
-
-```sh
-cargo binstall localtop-cli
-```
-
-The published 0.1.0 crate predates the archive metadata. For that version use the explicit [release downloads](https://github.com/jaimecab/localtop/releases/latest) or allow a Cargo build fallback.
+The registry commands `cargo install localtop-cli` and `cargo binstall localtop-cli` follow crates.io, where the latest package at launch is 0.1.0. Use the Git tag, Homebrew, [release archives](https://github.com/jaimecab/localtop/releases/tag/v0.2.0) or the scripts below for 0.2.0.
 
 **Linux x64 and macOS**
 
@@ -124,7 +118,7 @@ localtop reap --mock --json
 
 ## Status bars
 
-Available on main. Use `localtop status --short --mock` to preview a single line.
+Use `localtop status --short --mock` to preview a single line.
 
 ```text
 localtop 4a/14o | 7.2/8.0G VRAM | 1 exp
@@ -164,10 +158,10 @@ format = "[$output]($style) "
 
 | Key | Action |
 | --- | --- |
-| `i` (main) | Inspect the selected process or port owner. Esc closes the read-only inspector. |
-| `Tab` (main) | Switch between the tree and listening ports |
-| `/` (main) | Filter by name, agent or port. Enter applies and Esc clears. |
-| `s` (main) | Cycle tree, resident RAM, dedicated VRAM, oldest first |
+| `i` | Inspect the selected process or port owner. Esc closes the read-only inspector. |
+| `Tab` | Switch between the tree and listening ports |
+| `/` | Filter by name, agent or port. Enter applies and Esc clears. |
+| `s` | Cycle tree, resident RAM, dedicated VRAM, oldest first |
 | `↑` / `↓` or `j` / `k` | Select tree or orphan row |
 | `Enter` / `Space` / `←` / `→` | Fold / unfold selected root |
 | `d` | Dry-run modal (candidates, origin proof, green `PROTECTED` list) |
