@@ -11,6 +11,10 @@ pub struct Cli {
     #[arg(long)]
     pub once: bool,
 
+    /// Query LM Studio on loopback only when a recognized server listens on port 1234.
+    #[arg(long)]
+    pub lm_studio: bool,
+
     /// Collect one snapshot and print schema-versioned JSON to stdout.
     #[arg(long)]
     pub json: bool,
@@ -33,6 +37,17 @@ pub struct Cli {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum Commands {
+    /// Print one read-only line for a status bar.
+    Status {
+        #[arg(long,conflicts_with_all=["tmux","json"])]
+        short: bool,
+        #[arg(long, conflicts_with = "json")]
+        tmux: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        mock: bool,
+    },
     /// Plan or execute fail-closed cleanup of verified orphan MCP processes.
     Reap {
         /// Preview orphan candidates without terminating anything (default).
@@ -103,6 +118,7 @@ mod tests {
     fn reap_defaults_to_dry_run() {
         let cli = Cli::try_parse_from(["localtop", "reap"]).unwrap();
         match cli.command.unwrap() {
+            Commands::Status { .. } => panic!("expected reap"),
             Commands::Reap {
                 dry_run,
                 apply,
@@ -134,6 +150,7 @@ mod tests {
         ])
         .unwrap();
         match cli.command.unwrap() {
+            Commands::Status { .. } => panic!("expected reap"),
             Commands::Reap {
                 dry_run,
                 apply,

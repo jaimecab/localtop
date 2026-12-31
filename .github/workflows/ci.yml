@@ -43,3 +43,17 @@ jobs:
 
       - name: Smoke test (--mock --json)
         run: cargo run -- --mock --json
+
+      - name: Smoke test status formats
+        run: |
+          cargo run -- status --short --mock
+          cargo run -- status --tmux --mock
+          cargo run -- status --json --mock
+
+      - name: Check Unix installer against the public release
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          export LOCALTOP_BIN_DIR="$RUNNER_TEMP/localtop-test"
+          sh scripts/install.sh
+          "$LOCALTOP_BIN_DIR/localtop" --mock --once

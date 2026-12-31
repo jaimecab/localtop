@@ -144,7 +144,9 @@ pub fn terminate_tree_checked(
         let cmdline = info.cmdline.as_deref();
         let bytes = info.rss_bytes.saturating_add(info.swap_bytes);
 
-        if let Some(reason) = is_immutable_exclusion(&name, cmdline) {
+        if let Some(reason) = is_immutable_exclusion(&name, cmdline).or_else(|| {
+            crate::adapters::identify(info).map(|_| "protected agent or editor".to_string())
+        }) {
             outcome.protected.push(ProtectedSummary {
                 pid: target.pid,
                 name,

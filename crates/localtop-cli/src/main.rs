@@ -1,5 +1,6 @@
 mod cli;
 mod output;
+mod status;
 mod tui;
 
 use std::process::ExitCode;
@@ -11,6 +12,17 @@ use crate::cli::{effective_apply, Cli, Commands};
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = Cli::parse();
+
+    if let Some(Commands::Status {
+        mock, json, tmux, ..
+    }) = args.command
+    {
+        println!(
+            "{}",
+            status::render(mock || args.mock, json || args.json, tmux)
+        );
+        return Ok(());
+    }
 
     if let Some(Commands::Reap {
         dry_run,
@@ -31,7 +43,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = if use_mock {
             localtop_core::collect_mock_snapshot()
         } else {
-            localtop_core::collect_snapshot(&cfg)
+            localtop_core::collect_with_options(&cfg, args.lm_studio)
         };
 
         let outcome = if use_mock {
@@ -60,7 +72,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = if args.mock {
             localtop_core::collect_mock_snapshot()
         } else {
-            localtop_core::collect_snapshot(&cfg)
+            localtop_core::collect_with_options(&cfg, args.lm_studio)
         };
         println!("{}", serde_json::to_string_pretty(&snapshot)?);
         return Ok(());
@@ -70,13 +82,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = if args.mock {
             localtop_core::collect_mock_snapshot()
         } else {
-            localtop_core::collect_snapshot(&cfg)
+            localtop_core::collect_with_options(&cfg, args.lm_studio)
         };
         print!("{}", output::render_once_table(&snapshot));
         return Ok(());
     }
 
-    tui::run_tui(args.mock, args.interval, args.min_age)?;
+    tui::run_tui(args.mock, args.interval, args.min_age, args.lm_studio)?;
     Ok(())
 }
 

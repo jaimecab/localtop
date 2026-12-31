@@ -415,6 +415,10 @@ pub fn collect_processes() -> Vec<RawProcess> {
                 }
             }
 
+            let cmdline_raw = cmdline_raw
+                .as_deref()
+                .map(super::launch_prefix)
+                .map(str::to_owned);
             out.push(RawProcess {
                 pid,
                 ppid,

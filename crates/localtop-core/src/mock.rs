@@ -893,6 +893,7 @@ pub fn build_mock_snapshot() -> Snapshot {
     ];
 
     Snapshot {
+        details: Default::default(),
         schema_version: SCHEMA_VERSION,
         timestamp_utc: "2026-12-30T12:00:00Z".to_string(),
         platform: "windows".to_string(),

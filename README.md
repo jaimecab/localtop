@@ -7,38 +7,27 @@
 
 ![localtop mock demo showing 14 orphan MCP processes, a dry run and simulated cleanup from 7.7 to 2.1 GiB](docs/localtop.gif)
 
-A cross-platform, single-binary (`< 5 MB`, no `tokio`, zero shellouts) daily **local AI resource control plane** for macOS, Linux, and Windows, with a fail-closed `reap` subcommand for verified orphan MCP cleanup.
+**localtop** is a Rust terminal dashboard for Windows, Linux and macOS. Find the agent behind a listening port, compare MCP workers across sessions, and check GPU memory before starting another model. Preview orphan cleanup with `localtop reap --dry-run`.
 
-See what coding agents, collapsed MCP wrapper trees, listening ports, WSL2 `vmmem`, GPU VRAM/WDDM spill, and Ollama runners are actually consuming on your machine right now — and safely clean up orphaned MCP workers without killing live sessions.
+The stable release monitors Claude Code, Codex CLI, Cursor, OpenCode, Ollama and WSL2. It groups wrappers such as `cmd → npx → node` with their workers. `EXPOSED` means a wildcard bind, which does not establish internet reachability.
 
-## What `localtop` Is (and Is Not)
+**On main, pending release** — Gemini CLI, Windsurf/Cascade, VS Code, Cline, Roo Code and LM Studio detection, a process inspector and [status bar output](#status-bars). Build this preview from a checkout with `cargo install --locked --path crates/localtop-cli`. The release installers below still deliver the stable version.
 
-**`localtop` is:**
-- A real-time OS-level resource monitor for local AI stacks (Claude Code, Codex CLI, Cursor, OpenCode, Ollama, WSL2 `vmmem`).
-- A wrapper-collapsing tree view (`cmd.exe -> npx -> node`, `uvx -> python`) that sums RSS + swap and correlates listening ports (`0.0.0.0`/`::` flagged `EXPOSED`).
-- A GPU & runner view covering Windows PDH + dynamic NVML (`WDDM SPILL`), Linux NVML / `fdinfo`, Ollama `/api/ps` (`STUCK-VRAM`), and honest `—` reporting on macOS unified memory.
-- A fail-closed orphan MCP reaper (`localtop reap`) with double-snapshot verification and anti-TOCTOU identity checks.
+## Privacy
 
-**`localtop` is NOT:**
-- A token counter, prompt inspector, or billing dashboard. It does not parse JSONL session logs or inspect environment variable values/secrets.
-- A replacement for `htop`, `btop`, or `nvidia-smi`.
-
-## Positioning
-
-| Tool | Primary Focus | Windows / Linux / macOS | Orphan MCP Reaper |
-| --- | --- | --- | --- |
-| `abtop` | Agent-focused monitoring | Unix-oriented | No |
-| `gputaskman` | GPU process task manager | Focused on GPU | No |
-| **`localtop`** | **Daily local AI resource control plane (agents, MCP trees, ports, WSL2, GPU/Ollama)** | **Day-1 all three** | **Yes (fail-closed)** |
+The monitor runs locally without telemetry. It uses OS process metadata, listener tables and loopback APIs. It does not open chat logs, prompt files or project files. OS command lines can contain sensitive text. The preview keeps launch prefixes for classification, hides argument values in reports and masks directory components. Review names and port information before sharing a snapshot.
 
 ## Architecture
 
 - **Zero shellouts:** No `lsof`, `netstat`, `wmic`, `ps`, `nvidia-smi`, `rocm-smi`, or `powermetrics` subprocesses.
-- **No `tokio`:** Lightweight synchronous collection (`< 5 MB` stripped LTO release binary).
+- **No `tokio`:** Lightweight synchronous collection (`< 2 MiB` stripped LTO release binary).
 - **Windows:** Toolhelp32 + `GetProcessTimes` + PEB reads (marker key names only, never values), locale-independent PDH via `PdhAddEnglishCounterW` for WDDM dedicated/shared GPU memory, dynamic `nvml.dll` loading via `nvml-wrapper`.
 - **Linux:** Direct `/proc` parsing including `VmRSS` and `VmSwap`, `systemd --user` reparent detection, dynamic `libnvidia-ml.so.1`, and `/proc/<pid>/fdinfo` DRM fallback.
 - **macOS:** `sysinfo` process collector with `launchd` reparent detection; unavailable per-process VRAM renders honestly as `—` (never `0 MB`).
 - **Ollama probe:** Synchronous `ureq` GET to `http://127.0.0.1:11434/api/ps` with a strict `150 ms` timeout.
+
+- **LM Studio (main)** — `localtop --lm-studio` optionally counts models at `127.0.0.1:1234/v1/models` with a 140 ms timeout and no redirects. Requires a recognized server listening on IPv4 loopback or a wildcard address. No API credentials are used. Process detection works without this flag.
+- **Editor attribution (main)** — Workers inherit their live host. Cline and Roo Code are shown separately when their launcher or extension entry point is visible. Shared extension hosts without a distinct signature appear under VS Code.
 
 ## Fail-Closed Safety Contract
 
@@ -133,10 +122,52 @@ localtop reap --dry-run --apply
 localtop reap --mock --json
 ```
 
+## Status bars
+
+Available on main. Use `localtop status --short --mock` to preview a single line.
+
+```text
+localtop 4a/14o | 7.2/8.0G VRAM | 1 exp
+```
+
+The counts show active MCP workers, orphan candidates and wildcard listeners. Status takes two quick samples without the normal 250 ms pause or model probes. It is read-only. Missing GPU data appears as a dash. If collection exceeds its time budget, status reports unavailable instead of inventing zeros. Use the regular dry run to verify candidates.
+
+**tmux** — add to `~/.tmux.conf`
+
+```tmux
+set -g status-interval 5
+set -ag status-right ' #(localtop status --tmux)'
+```
+
+**Starship** — add to `starship.toml`
+
+```toml
+[custom.localtop]
+command = "localtop status --short"
+when = true
+format = "[$output]($style) "
+```
+
+**Waybar** — include `custom/localtop` in a modules list and add this entry to the bar configuration.
+
+```json
+{
+  "custom/localtop": {
+    "exec": "localtop status --json",
+    "return-type": "json",
+    "interval": 5
+  }
+}
+```
+
 ### TUI Keybinds
 
 | Key | Action |
 | --- | --- |
+| `i` (main) | Inspect the selected process or port owner. Esc closes the read-only inspector. |
+| `Tab` (main) | Switch between the tree and listening ports |
+| `/` (main) | Filter by name, agent or port. Enter applies and Esc clears. |
+| `s` (main) | Cycle tree, resident RAM, dedicated VRAM, oldest first |
 | `↑` / `↓` or `j` / `k` | Select tree or orphan row |
 | `Enter` / `Space` / `←` / `→` | Fold / unfold selected root |
 | `d` | Dry-run modal (candidates, origin proof, green `PROTECTED` list) |

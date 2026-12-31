@@ -9,6 +9,12 @@ pub enum AgentKind {
     Codex,
     Cursor,
     OpenCode,
+    GeminiCli,
+    Windsurf,
+    VsCode,
+    Cline,
+    RooCode,
+    LmStudio,
     Unknown,
 }
 
@@ -174,6 +180,8 @@ pub struct KpiSummary {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(skip)]
+    pub details: std::collections::HashMap<u32, crate::inspect::ProcessDetail>,
     pub schema_version: u32,
     pub timestamp_utc: String,
     pub platform: String,

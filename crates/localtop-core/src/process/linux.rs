@@ -212,6 +212,10 @@ pub fn collect_processes() -> Vec<crate::model::RawProcess> {
         let name_lower = name.to_ascii_lowercase();
         let is_wsl_vmmem = matches!(name_lower.as_str(), "vmmem" | "vmmemwsl");
 
+        let cmdline_raw = cmdline_raw
+            .as_deref()
+            .map(super::launch_prefix)
+            .map(str::to_owned);
         out.push(RawProcess {
             pid,
             ppid: stat.ppid,

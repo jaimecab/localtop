@@ -1,5 +1,7 @@
+mod adapters;
 pub mod classify;
 pub mod gpu;
+pub mod inspect;
 pub mod mock;
 pub mod model;
 pub mod net;
@@ -10,6 +12,10 @@ pub use model::*;
 
 /// Collect a live system snapshot using a double-snapshot stability check.
 pub fn collect_snapshot(config: &ReapConfig) -> Snapshot {
+    collect_with_options(config, false)
+}
+
+pub fn collect_with_options(config: &ReapConfig, probe_lm: bool) -> Snapshot {
     let first = process::collect_processes();
     if config.double_snapshot_delay_ms > 0 {
         std::thread::sleep(std::time::Duration::from_millis(
@@ -17,9 +23,30 @@ pub fn collect_snapshot(config: &ReapConfig) -> Snapshot {
         ));
     }
     let second = process::collect_processes();
-    let ports = net::collect_ports();
+    let ports = net::ports_for_snapshot(&second);
     let gpu = gpu::collect_gpu(&second, config.wddm_spill_threshold_bytes);
-    classify::build_snapshot(&first, &second, &ports, &gpu, config)
+    let mut snapshot = classify::build_snapshot(&first, &second, &ports, &gpu, config);
+    if let Some(pid) = probe_lm
+        .then(|| adapters::lm_listener(&ports, &second))
+        .flatten()
+    {
+        if let Some(count) = adapters::model_count("http://127.0.0.1:1234/v1/models") {
+            annotate_server(&mut snapshot.trees, pid, count);
+        }
+    }
+    snapshot
+}
+
+fn annotate_server(nodes: &mut [CollapsedNode], pid: u32, count: usize) {
+    for node in nodes {
+        if node.pid == pid {
+            node.display_name.push_str(&format!(" ({count} models)"));
+            node.evidence
+                .push(format!("LM Studio API reported {count} models"));
+            return;
+        }
+        annotate_server(&mut node.children, pid, count);
+    }
 }
 
 /// Return a deterministic mock snapshot for CI, demos, and non-GPU environments.

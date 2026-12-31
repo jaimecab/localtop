@@ -287,6 +287,73 @@ pub fn format_unix_secs_iso8601(secs: u64) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
+/// Keep the launch prefix only. Never use free-form agent arguments as classifier input.
+pub(crate) fn launch_prefix(cmd: &str) -> &str {
+    let cmd = cmd.trim_start();
+    fn word(s: &str) -> &str {
+        if let Some(after) = s.strip_prefix('"') {
+            return after.find('"').map_or("", |end| &s[..end + 2]);
+        }
+        s.split_whitespace().next().unwrap_or("")
+    }
+    let exe = word(cmd);
+    if exe.is_empty() {
+        return "";
+    }
+    let norm = crate::classify::normalize_exe_name(exe.trim_matches('"'));
+    let mut end = exe.len();
+    let mut rest = cmd[end..].trim_start();
+    if matches!(
+        norm.as_str(),
+        "node" | "nodejs" | "npx" | "bun" | "python" | "python3" | "uv" | "uvx" | "deno" | "ruby"
+    ) {
+        for _ in 0..4 {
+            let arg = word(rest);
+            if arg.is_empty() {
+                break;
+            }
+            if matches!(
+                arg,
+                "-m" | "-y" | "--yes" | "run" | "--no-warnings" | "--enable-source-maps"
+            ) {
+                rest = rest[arg.len()..].trim_start();
+                continue;
+            }
+            if !arg.starts_with('-') || arg == "--mcp" {
+                end = cmd.len() - rest.len() + arg.len();
+            }
+            break;
+        }
+    } else {
+        for _ in 0..4 {
+            let arg = word(rest);
+            if !matches!(
+                arg,
+                "--user"
+                    | "--mcp"
+                    | "mcp"
+                    | "mcp-server"
+                    | "serve-mcp"
+                    | "mcp-stdio"
+                    | "runner"
+                    | "serve"
+                    | "app-server"
+                    | "--oss"
+                    | "--model"
+                    | "--automation"
+                    | "playwright-mcp"
+            ) && !arg.starts_with("--remote-debugging-port=")
+                && !arg.starts_with("--type=")
+            {
+                break;
+            }
+            end = cmd.len() - rest.len() + arg.len();
+            rest = rest[arg.len()..].trim_start();
+        }
+    }
+    &cmd[..end]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

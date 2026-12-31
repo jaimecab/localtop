@@ -6,6 +6,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Added
 
+- Process detection for Gemini CLI, Windsurf/Cascade, VS Code, Cline, Roo Code and LM Studio.
+- A read-only inspector, tree filtering, resource sorting, port navigation and status bar formats.
 - Homebrew tap, SHA-256 verified installers and cargo-binstall metadata.
 
 ## [0.1.0] - 2026-12-31

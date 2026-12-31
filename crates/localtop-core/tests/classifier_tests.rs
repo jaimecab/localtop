@@ -867,3 +867,117 @@ fn inherited_marker_or_missing_identity_cannot_authorize_reap() {
     );
     assert!(snapshot.orphans.is_empty());
 }
+
+fn sample(procs: &[RawProcess]) -> localtop_core::Snapshot {
+    build_snapshot(
+        procs,
+        procs,
+        &[],
+        &GpuSnapshot::default(),
+        &ReapConfig::default(),
+    )
+}
+
+#[test]
+fn adapter_ownership_survives_wrapper_collapse() {
+    for (name, cmd, agent) in [
+        ("gemini", "gemini", AgentKind::GeminiCli),
+        (
+            "node.exe",
+            r#""C:\Program Files\node.exe" "C:\tools\@google\gemini-cli\dist\index.js""#,
+            AgentKind::GeminiCli,
+        ),
+        ("Windsurf.exe", "Windsurf.exe", AgentKind::Windsurf),
+        ("cascade", "cascade", AgentKind::Windsurf),
+        ("Code.exe", "Code.exe --mcp", AgentKind::VsCode),
+        (
+            "node",
+            "node /extensions/saoudrizwan.claude-dev-3/dist/extension.js",
+            AgentKind::Cline,
+        ),
+        (
+            "node",
+            "node /extensions/rooveterinaryinc.roo-cline-5/dist/extension.js",
+            AgentKind::RooCode,
+        ),
+        ("LM Studio.exe", "LM Studio", AgentKind::LmStudio),
+    ] {
+        let parent = make_proc(100, 1, name, Some(cmd), 100, 600);
+        let wrapper = make_proc(101, 100, "npx", Some("npx -y mcp-remote"), 110, 550);
+        let worker = make_proc(102, 101, "node", Some("node mcp-remote"), 120, 500);
+        let s = sample(&[parent, wrapper, worker]);
+        assert!(s.orphans.is_empty(), "{cmd}");
+        assert_eq!(s.trees.len(), 1, "{cmd}");
+        let root = &s.trees[0];
+        assert_eq!(root.agent, agent);
+        assert!(is_immutable_exclusion(name, Some(cmd)).is_some());
+        assert_eq!(root.children[0].agent, agent);
+        assert_eq!(root.children[0].wrapper_pids, [101]);
+        assert_eq!(root.children[0].role, NodeRole::McpServer);
+        assert!(s.details[&102].lineage.contains("npx (101)"));
+        assert_eq!(s.details[&102].ppid, 101);
+    }
+}
+
+#[test]
+fn live_editor_or_agent_name_cannot_override_a_recycled_pid() {
+    for name in ["Windsurf.exe", "gemini", "Code.exe"] {
+        let parent = make_proc(100, 1, name, Some(name), 500, 20);
+        let worker = make_proc(101, 100, "node", Some("node mcp-server-github"), 100, 300);
+        let s = sample(&[parent, worker]);
+        assert_eq!(s.orphans.len(), 1);
+        assert_eq!(s.orphans[0].pid, 101);
+        assert!(s.orphans[0].evidence.iter().any(|e| e.contains("recycled")));
+        assert!(s.protected.iter().any(|p| p.pid == 100));
+    }
+}
+
+#[test]
+fn desktop_gemini_and_free_text_are_not_agent_or_mcp_launches() {
+    let mut desktop = make_proc(100, 1, "Gemini.exe", Some("Gemini.exe"), 1, 200);
+    desktop.exe_path = Some("apps/Gemini/app-1.0/Gemini.exe".into());
+    let generic = make_proc(
+        101,
+        1,
+        "node",
+        Some("node app.js --prompt @google/gemini-cli mcp-server-example"),
+        2,
+        200,
+    );
+    let s = sample(&[desktop, generic]);
+    assert!(s.trees.is_empty() && s.orphans.is_empty());
+}
+
+#[test]
+fn private_arguments_and_home_paths_are_absent_from_inspection_and_export() {
+    let mut p = make_proc(
+        100,
+        1,
+        "gemini",
+        Some("gemini --prompt do-not-show --token private-value"),
+        1,
+        200,
+    );
+    p.cwd = Some("/home/private-user/private-project".into());
+    let s = sample(&[p]);
+    assert_eq!(s.details[&100].cwd, "~/\u{2026}");
+    let rendered = format!("{:?} {}", s.details, serde_json::to_string(&s).unwrap());
+    for secret in [
+        "do-not-show",
+        "private-value",
+        "private-user",
+        "private-project",
+    ] {
+        assert!(!rendered.contains(secret));
+    }
+}
+
+#[test]
+fn lm_studio_runner_is_not_double_counted_as_ollama() {
+    let mut runner = make_proc(120, 1, "llama-server", Some("llama-server"), 1, 500);
+    runner.exe_path = Some("/home/demo/.lmstudio/bin/llama-server".into());
+    let s = sample(&[runner]);
+    assert_eq!(s.trees.len(), 1);
+    assert_eq!(s.trees[0].agent, AgentKind::LmStudio);
+    assert!(s.orphans.is_empty());
+}

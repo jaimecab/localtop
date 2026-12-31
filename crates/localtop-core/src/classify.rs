@@ -39,6 +39,16 @@ pub fn is_immutable_exclusion(name: &str, cmdline: Option<&str>) -> Option<Strin
         return Some("browser".to_string());
     }
 
+    if let Some(kind) = crate::adapters::adapter(name, cmdline) {
+        return Some(
+            match kind {
+                AgentKind::LmStudio => "infra_or_daemon",
+                AgentKind::GeminiCli => "agent_session",
+                _ => "editor_or_terminal",
+            }
+            .into(),
+        );
+    }
     let reason = match norm.as_str() {
         // Core OS / system services
         "svchost" | "services" | "lsass" | "wininit" | "csrss" | "explorer" | "systemd"
@@ -52,8 +62,8 @@ pub fn is_immutable_exclusion(name: &str, cmdline: Option<&str>) -> Option<Strin
         "codex-windows-sandbox-service" | "codex-windows-sandbox" => Some("sandbox_service"),
 
         // Interactive editors & terminals
-        "code" | "code-insiders" | "wt" | "windowsterminal" | "tmux" | "iterm2" | "kitty"
-        | "alacritty" | "wezterm-gui" => Some("editor_or_terminal"),
+        "windsurf" | "cascade" | "code" | "code-insiders" | "wt" | "windowsterminal" | "tmux"
+        | "iterm2" | "kitty" | "alacritty" | "wezterm-gui" => Some("editor_or_terminal"),
 
         // Container runtimes, databases, and local LLM daemons
         "docker"
@@ -81,7 +91,14 @@ pub fn is_immutable_exclusion(name: &str, cmdline: Option<&str>) -> Option<Strin
 fn is_protected_host_ancestor(name: &str) -> bool {
     matches!(
         normalize_exe_name(name).as_str(),
-        "code" | "code-insiders" | "wt" | "windowsterminal" | "tmux" | "iterm2"
+        "windsurf"
+            | "cascade"
+            | "code"
+            | "code-insiders"
+            | "wt"
+            | "windowsterminal"
+            | "tmux"
+            | "iterm2"
     )
 }
 
@@ -146,17 +163,17 @@ fn is_chatgpt_codex_host(proc_info: &RawProcess) -> bool {
 }
 
 fn detect_agent(proc_info: &RawProcess) -> AgentKind {
+    if let Some(agent) = crate::adapters::identify(proc_info) {
+        return agent;
+    }
     let norm = normalize_exe_name(&proc_info.name);
     let exe_lower = proc_info
         .exe_path
         .as_deref()
         .unwrap_or("")
         .to_ascii_lowercase();
-    let cmd_lower = proc_info
-        .cmdline
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let cmd_lower =
+        process::launch_prefix(proc_info.cmdline.as_deref().unwrap_or("")).to_ascii_lowercase();
 
     // Check explicit env markers first.
     for marker in &proc_info.env_markers {
@@ -213,6 +230,9 @@ fn detect_agent(proc_info: &RawProcess) -> AgentKind {
 }
 
 fn is_agent_root(proc_info: &RawProcess) -> bool {
+    if let Some(agent) = crate::adapters::identify(proc_info) {
+        return !matches!(agent, AgentKind::VsCode | AgentKind::Windsurf);
+    }
     let norm = normalize_exe_name(&proc_info.name);
     if norm == "codex-windows-sandbox-service" || norm == "codex-windows-sandbox" {
         return false;
@@ -255,11 +275,8 @@ fn is_agent_root(proc_info: &RawProcess) -> bool {
 /// Generic `node`, `python`, `vite`, `next`, etc. without an explicit MCP/agent signature return `None`.
 pub(crate) fn detect_mcp_signature(proc_info: &RawProcess) -> Option<String> {
     let norm = normalize_exe_name(&proc_info.name);
-    let cmd_lower = proc_info
-        .cmdline
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let cmd_lower =
+        process::launch_prefix(proc_info.cmdline.as_deref().unwrap_or("")).to_ascii_lowercase();
 
     // Never match excluded non-headless binaries as MCP servers.
     if is_immutable_exclusion(&proc_info.name, proc_info.cmdline.as_deref()).is_some() {
@@ -323,6 +340,12 @@ pub(crate) fn detect_mcp_signature(proc_info: &RawProcess) -> Option<String> {
     }
     if combined.contains("fastmcp") {
         return Some("mcp:fastmcp".to_string());
+    }
+    if combined
+        .split_ascii_whitespace()
+        .any(|arg| arg == "mcp-remote" || arg.ends_with("/mcp-remote/dist/proxy.js"))
+    {
+        return Some("mcp:remote".into());
     }
     if combined.contains("mcp-proxy") || combined.contains("mcp_proxy") {
         return Some("mcp:proxy".to_string());
@@ -562,16 +585,15 @@ fn collapse_wrappers(
 }
 
 fn build_preview(proc_info: &RawProcess) -> String {
-    let raw = proc_info
-        .cmdline
-        .as_deref()
-        .or(proc_info.cmdline_raw.as_deref())
-        .or(proc_info.exe_path.as_deref())
-        .unwrap_or(&proc_info.name);
-    process::sanitize_cmdline_preview(raw)
+    crate::inspect::command(proc_info)
 }
 
 fn is_notable_protected(proc_info: &RawProcess) -> Option<ProtectionReason> {
+    if crate::adapters::identify(proc_info).is_some() {
+        return Some(ProtectionReason::ImmutableExclusion(
+            "protected agent or editor".into(),
+        ));
+    }
     let norm = normalize_exe_name(&proc_info.name);
     if matches!(
         norm.as_str(),
@@ -706,12 +728,30 @@ pub fn build_snapshot(
         .map(|p| p.pid)
         .collect();
 
-    let root_pids: HashSet<u32> = second
+    let mut root_pids: HashSet<u32> = second
         .iter()
         .filter(|p| is_agent_root(p))
         .map(|p| p.pid)
         .collect();
 
+    // Only show editor hosts that actually own an MCP worker, not every renderer.
+    for worker in second.iter().filter(|p| detect_mcp_signature(p).is_some()) {
+        let mut cur = worker;
+        let mut seen = HashSet::new();
+        while let Some(parent) = is_valid_parent(cur, &second_map, &systemd_user_pids) {
+            if root_pids.contains(&parent.pid) || !seen.insert(parent.pid) {
+                break;
+            }
+            if matches!(
+                crate::adapters::identify(parent),
+                Some(AgentKind::Windsurf | AgentKind::VsCode)
+            ) {
+                root_pids.insert(parent.pid);
+                break;
+            }
+            cur = parent;
+        }
+    }
     // Index ports & GPU usage by PID.
     let mut port_map: HashMap<u32, Vec<u16>> = HashMap::new();
     for pb in ports {
@@ -772,7 +812,10 @@ pub fn build_snapshot(
         let (gpu_ded, gpu_shr, wddm_spill) = gpu_usage_for_pids(&[p.pid], &gpu_map);
         let node_ports = ports_for_pids(&[p.pid], &port_map);
 
-        let mut evidence = vec!["live agent process".to_string()];
+        let mut evidence = vec![format!("live {agent:?} process")];
+        if agent == AgentKind::LmStudio {
+            evidence.push("local model server or runner".into());
+        }
         if is_chatgpt_codex_host(p) {
             evidence.push("OpenAI.Codex host".to_string());
         }
@@ -787,7 +830,7 @@ pub fn build_snapshot(
                 agent,
                 role,
                 state: ProcessState::Active,
-                protection: Some(ProtectionReason::LiveAncestor),
+                protection: is_notable_protected(p).or(Some(ProtectionReason::LiveAncestor)),
                 evidence,
                 rss_bytes: p.rss_bytes,
                 swap_bytes: p.swap_bytes,
@@ -819,7 +862,10 @@ pub fn build_snapshot(
     sorted_procs.sort_by_key(|p| p.pid);
 
     for p in sorted_procs {
-        if root_pids.contains(&p.pid) || claimed_wrappers.contains(&p.pid) {
+        if normalize_exe_name(&p.name) == "localtop"
+            || root_pids.contains(&p.pid)
+            || claimed_wrappers.contains(&p.pid)
+        {
             continue;
         }
         // Skip wrapper nodes themselves if they are wrapping an agent/MCP child (they'll be collapsed onto their child).
@@ -998,6 +1044,22 @@ pub fn build_snapshot(
 
         // Case B: Helper process belonging to a live agent root (e.g., `node_repl.exe` under `codex.exe`).
         if is_direct_live_child && is_excluded.is_none() {
+            if walk
+                .live_root_pid
+                .and_then(|pid| root_nodes.get(&pid))
+                .is_some_and(|n| {
+                    matches!(
+                        n.agent,
+                        AgentKind::VsCode
+                            | AgentKind::Cline
+                            | AgentKind::RooCode
+                            | AgentKind::Windsurf
+                            | AgentKind::LmStudio
+                    )
+                })
+            {
+                continue;
+            }
             let root_pid = walk.live_root_pid.unwrap();
             let norm = normalize_exe_name(&p.name);
             let is_relevant_helper = norm == "node_repl"
@@ -1102,7 +1164,7 @@ pub fn build_snapshot(
     // Visible OllamaRunner nodes correlated with `gpu.ollama_models` and runner processes.
     let mut runner_pids_added: HashSet<u32> = HashSet::new();
     for p in second {
-        if !is_ollama_runner(p) {
+        if !is_ollama_runner(p) || root_pids.contains(&p.pid) {
             continue;
         }
         if !runner_pids_added.insert(p.pid) {
@@ -1349,7 +1411,8 @@ pub fn build_snapshot(
             .then_with(|| a.pid.cmp(&b.pid))
     });
 
-    Snapshot {
+    let mut snapshot = Snapshot {
+        details: Default::default(),
         schema_version: SCHEMA_VERSION,
         timestamp_utc: process::utc_now_iso8601(),
         platform: std::env::consts::OS.to_string(),
@@ -1361,7 +1424,9 @@ pub fn build_snapshot(
         ports: enriched_ports,
         gpu: gpu.clone(),
         warnings,
-    }
+    };
+    snapshot.details = crate::inspect::details(&snapshot, &second_map);
+    snapshot
 }
 
 fn find_top_session_pid(pid: u32, root_parent_root: &HashMap<u32, u32>) -> u32 {

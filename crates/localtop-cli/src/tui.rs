@@ -1,3 +1,5 @@
+mod explore;
+use explore::Sort;
 use std::collections::BTreeSet;
 use std::io::{self, Stdout};
 use std::time::{Duration, Instant};
@@ -31,6 +33,7 @@ pub enum ModalState {
     ConfirmKillSelected,
     ConfirmReapOrphans,
     Help,
+    Inspect,
 }
 
 #[derive(Debug, Clone)]
@@ -52,8 +55,14 @@ pub enum FlatRow {
 }
 
 pub struct AppState {
+    ports_focus: bool,
+    port_index: usize,
+    sort: Sort,
+    editing: bool,
+    filter: String,
     pub snapshot: Snapshot,
     pub mock_mode: bool,
+    pub lm_studio: bool,
     pub reap_config: ReapConfig,
     pub collapsed_roots: BTreeSet<u32>,
     pub selected_row: usize,
@@ -75,7 +84,13 @@ impl AppState {
         let interval = Duration::from_millis(interval_ms.max(200));
         Self {
             snapshot,
+            ports_focus: false,
+            port_index: 0,
+            sort: Sort::Tree,
+            editing: false,
+            filter: String::new(),
             mock_mode,
+            lm_studio: false,
             reap_config,
             collapsed_roots: BTreeSet::new(),
             selected_row: 0,
@@ -91,7 +106,9 @@ impl AppState {
     pub fn rows(&self) -> Vec<FlatRow> {
         let mut items = Vec::new();
         for (root_index, root) in self.snapshot.trees.iter().enumerate() {
-            let collapsed = self.collapsed_roots.contains(&root.pid);
+            let collapsed = self.filter.is_empty()
+                && self.sort == Sort::Tree
+                && self.collapsed_roots.contains(&root.pid);
             let has_children = !root.children.is_empty();
             items.push(FlatRow::TreeNode {
                 root_index,
@@ -123,10 +140,14 @@ impl AppState {
             }
         }
 
+        self.project(&mut items);
         items
     }
 
     pub fn clamp_selection(&mut self) {
+        self.port_index = self
+            .port_index
+            .min(self.snapshot.ports.len().saturating_sub(1));
         let len = self.rows().len();
         if len == 0 {
             self.selected_row = 0;
@@ -186,11 +207,33 @@ impl AppState {
     }
 
     pub fn refresh(&mut self) {
-        self.snapshot = if self.mock_mode {
+        let snapshot = if self.mock_mode {
             localtop_core::collect_mock_snapshot()
         } else {
-            localtop_core::collect_snapshot(&self.reap_config)
+            localtop_core::collect_with_options(&self.reap_config, self.lm_studio)
         };
+        self.replace_snapshot(snapshot);
+    }
+
+    fn replace_snapshot(&mut self, snapshot: Snapshot) {
+        let selected = self.selected_node().map(|n| (n.pid, n.creation_time_raw));
+        let binding = self.snapshot.ports.get(self.port_index).cloned();
+        self.snapshot = snapshot;
+        if let Some(i) = selected.and_then(|id| {
+            self.rows().iter().position(|row| {
+                row.node()
+                    .is_some_and(|n| (n.pid, n.creation_time_raw) == id)
+            })
+        }) {
+            self.selected_row = i;
+        }
+        if let Some(i) = binding.and_then(|old| {
+            self.snapshot.ports.iter().position(|p| {
+                (p.pid, p.port, &p.local_addr) == (old.pid, old.port, &old.local_addr)
+            })
+        }) {
+            self.port_index = i;
+        }
         self.refresh_count = self.refresh_count.saturating_add(1);
         self.last_refresh = Instant::now();
         self.clamp_selection();
@@ -237,7 +280,7 @@ impl AppState {
                 fmt_bytes(outcome.reclaimed_bytes),
                 outcome.errors.len()
             );
-            self.snapshot = localtop_core::collect_snapshot(&self.reap_config);
+            self.snapshot = localtop_core::collect_with_options(&self.reap_config, self.lm_studio);
             self.last_refresh = Instant::now();
             self.clamp_selection();
             self.status_message = Some(msg);
@@ -284,7 +327,7 @@ impl AppState {
                 outcome.skipped_toctou.len(),
                 outcome.errors.len()
             );
-            self.snapshot = localtop_core::collect_snapshot(&self.reap_config);
+            self.snapshot = localtop_core::collect_with_options(&self.reap_config, self.lm_studio);
             self.last_refresh = Instant::now();
             self.clamp_selection();
             self.status_message = Some(msg);
@@ -301,7 +344,18 @@ impl AppState {
             return;
         }
 
+        if self.modal == ModalState::None && self.explore_key(key.code) {
+            return;
+        }
         match self.modal {
+            ModalState::Inspect => {
+                if matches!(
+                    key.code,
+                    KeyCode::Char('i' | 'q') | KeyCode::Esc | KeyCode::Enter
+                ) {
+                    self.modal = ModalState::None
+                }
+            }
             ModalState::None => match key.code {
                 KeyCode::Char('q') => self.should_quit = true,
                 KeyCode::Up | KeyCode::Char('k') => self.move_up(),
@@ -385,6 +439,12 @@ fn push_children(
 }
 
 fn collect_identities(node: &CollapsedNode, out: &mut Vec<ProcessIdentity>) {
+    if matches!(
+        node.protection,
+        Some(localtop_core::ProtectionReason::ImmutableExclusion(_))
+    ) {
+        return;
+    }
     out.push(ProcessIdentity {
         pid: node.pid,
         creation_time_raw: node.creation_time_raw,
@@ -528,6 +588,7 @@ pub fn render_frame(f: &mut Frame, app: &AppState) {
         ModalState::ConfirmKillSelected => render_confirm_kill_modal(f, area, app),
         ModalState::ConfirmReapOrphans => render_confirm_reap_modal(f, area, app),
         ModalState::Help => render_help_modal(f, area),
+        ModalState::Inspect => explore::inspector(f, area, app),
     }
 }
 
@@ -636,9 +697,26 @@ fn render_card(f: &mut Frame, area: Rect, title: &str, value: String, style: Sty
     f.render_widget(para, area);
 }
 
+fn row_metric(sort: Sort, node: &CollapsedNode, total: u64) -> String {
+    match sort {
+        Sort::Ram => format!("{} RSS", fmt_bytes(node.rss_bytes)),
+        Sort::Vram => format!("{} VRAM", fmt_opt_bytes(node.gpu_dedicated_bytes)),
+        Sort::Age => fmt_age(node.age_secs),
+        Sort::Tree => fmt_bytes(total),
+    }
+}
 fn render_left_tree(f: &mut Frame, area: Rect, app: &AppState) {
     let mode_tag = if app.mock_mode { " [MOCK]" } else { " [LIVE]" };
-    let title = format!(" Agent & MCP Tree{mode_tag} ");
+    let title = if app.editing || !app.filter.is_empty() {
+        format!(
+            " /{}{} · {} ",
+            app.filter,
+            if app.editing { "_" } else { "" },
+            app.sort.label()
+        )
+    } else {
+        format!(" Agent & MCP Tree{mode_tag} · {} ", app.sort.label())
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -649,6 +727,11 @@ fn render_left_tree(f: &mut Frame, area: Rect, app: &AppState) {
                 .add_modifier(Modifier::BOLD),
         ));
 
+    let block = if !app.ports_focus {
+        block.border_style(Style::default().fg(Color::Cyan))
+    } else {
+        block
+    };
     let rows = app.rows();
     let list_items: Vec<ListItem> = if rows.is_empty() {
         vec![ListItem::new(Line::from(Span::styled(
@@ -700,7 +783,10 @@ fn render_left_tree(f: &mut Frame, area: Rect, app: &AppState) {
                                 }),
                         ),
                         Span::raw(" "),
-                        Span::styled(fmt_bytes(total_mem), Style::default().fg(Color::Cyan)),
+                        Span::styled(
+                            row_metric(app.sort, node, total_mem),
+                            Style::default().fg(Color::Cyan),
+                        ),
                     ];
                     if !node.wrapper_chain.is_empty() && area.width >= 100 {
                         spans.push(Span::styled(
@@ -747,7 +833,10 @@ fn render_left_tree(f: &mut Frame, area: Rect, app: &AppState) {
                             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
                         ),
                         Span::raw(format!(" ({}) ", agent_label(node.agent))),
-                        Span::styled(fmt_bytes(total_mem), Style::default().fg(Color::Yellow)),
+                        Span::styled(
+                            row_metric(app.sort, node, total_mem),
+                            Style::default().fg(Color::Yellow),
+                        ),
                         Span::styled(
                             format!(" {}", fmt_age(node.age_secs)),
                             Style::default().fg(Color::DarkGray),
@@ -782,7 +871,7 @@ fn render_left_tree(f: &mut Frame, area: Rect, app: &AppState) {
         .highlight_symbol("▶ ");
 
     let mut state = ListState::default();
-    if !rows.is_empty() {
+    if !app.ports_focus && !rows.is_empty() {
         state.select(Some(app.selected_row.min(rows.len() - 1)));
     }
     f.render_stateful_widget(list, area, &mut state);
@@ -865,8 +954,25 @@ fn render_ports_pane(f: &mut Frame, area: Rect, app: &AppState) {
         Constraint::Length(7),
     ];
 
-    let table = Table::new(table_rows, widths).header(header).block(block);
-    f.render_widget(table, area);
+    let block = if app.ports_focus {
+        block.border_style(Style::default().fg(Color::Cyan))
+    } else {
+        block
+    };
+    let table = Table::new(table_rows, widths)
+        .header(header)
+        .block(block)
+        .row_highlight_style(
+            Style::default()
+                .fg(Color::White)
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        );
+    let mut state = ratatui::widgets::TableState::default();
+    if app.ports_focus {
+        state.select(Some(app.port_index));
+    }
+    f.render_stateful_widget(table, area, &mut state);
 }
 
 fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
@@ -1003,10 +1109,12 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
 }
 
 fn render_footer(f: &mut Frame, area: Rect, app: &AppState) {
-    let legend = if area.width >= 106 {
-        " ↑↓/j/k:Select  Enter/Space:Fold  d:Dry-run  x:Kill tree  X:Reap orphans  ?:Safety  r:Refresh  q:Quit "
+    let legend = if app.editing {
+        " / Filter by name, agent or :port    Enter:Apply    Esc:Clear "
+    } else if area.width >= 106 {
+        " j/k:Move  Tab:Focus  i:Inspect  /:Filter  s:Sort  Enter:Fold  d:Dry-run  x:Kill  X:Reap  ?:Help  q:Quit "
     } else {
-        " j/k:Sel  Enter:Fold  d:Dry  x:Kill  X:Reap  ?:Help  r:Ref  q:Quit "
+        " j/k:Move Tab:Focus i:Inspect /:Filter s:Sort d:Dry X:Reap ?:Help q:Quit "
     };
 
     if let Some(msg) = &app.status_message {
@@ -1328,6 +1436,7 @@ fn render_help_modal(f: &mut Frame, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from("  ↑/↓ or j/k : move selection     Enter/Space/←/→ : fold/unfold root"),
+        Line::from("  Tab : focus   i : inspect   / : filter   Esc : clear   s : sort"),
         Line::from("  d : dry-run proof modal         x : kill selected tree (confirm)"),
         Line::from("  X : reap verified ORPHANS       r : refresh   ? : help   q : quit"),
         Line::from(""),
@@ -1386,7 +1495,12 @@ fn install_panic_hook() {
     }));
 }
 
-pub fn run_tui(mock_mode: bool, interval_ms: u64, min_age_secs: u64) -> io::Result<()> {
+pub fn run_tui(
+    mock_mode: bool,
+    interval_ms: u64,
+    min_age_secs: u64,
+    lm_studio: bool,
+) -> io::Result<()> {
     install_panic_hook();
 
     let reap_config = ReapConfig {
@@ -1396,16 +1510,19 @@ pub fn run_tui(mock_mode: bool, interval_ms: u64, min_age_secs: u64) -> io::Resu
     let snapshot = if mock_mode {
         localtop_core::collect_mock_snapshot()
     } else {
-        localtop_core::collect_snapshot(&reap_config)
+        localtop_core::collect_with_options(&reap_config, lm_studio)
     };
     let mut app = AppState::new(snapshot, mock_mode, reap_config, interval_ms);
+    app.lm_studio = lm_studio;
     let mut guard = TerminalGuard::init()?;
+    // Keep at most one read-only scan in flight. Drop stale results after a modal or a manual action.
+    let mut pending: Option<std::sync::mpsc::Receiver<Snapshot>> = None;
 
     loop {
         guard.terminal.draw(|f| render_frame(f, &app))?;
 
         let poll_limit = Duration::from_millis(200);
-        let timeout = if app.mock_mode || app.modal != ModalState::None {
+        let timeout = if app.mock_mode || app.modal != ModalState::None || pending.is_some() {
             poll_limit
         } else {
             app.interval
@@ -1421,11 +1538,29 @@ pub fn run_tui(mock_mode: bool, interval_ms: u64, min_age_secs: u64) -> io::Resu
         if app.should_quit {
             break;
         }
-        if !app.mock_mode
-            && app.modal == ModalState::None
-            && app.last_refresh.elapsed() >= app.interval
-        {
-            app.refresh();
+        if app.mock_mode {
+            continue;
+        }
+        if app.modal != ModalState::None || app.last_refresh.elapsed() < app.interval {
+            pending = None;
+            continue;
+        }
+        if let Some(rx) = &pending {
+            match rx.try_recv() {
+                Ok(snapshot) => {
+                    app.replace_snapshot(snapshot);
+                    pending = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => pending = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        } else {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let config = app.reap_config.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(localtop_core::collect_with_options(&config, lm_studio));
+            });
+            pending = Some(rx);
         }
     }
 
@@ -1601,6 +1736,7 @@ mod tests {
         };
 
         Snapshot {
+            details: Default::default(),
             schema_version: SCHEMA_VERSION,
             timestamp_utc: "2026-12-30T12:00:00Z".to_string(),
             platform: if gpu_none { "macos" } else { "windows" }.to_string(),
@@ -1701,6 +1837,62 @@ mod tests {
     }
 
     #[test]
+    fn filter_sort_and_inspect_are_read_only() {
+        let mut app = AppState::new(
+            localtop_core::collect_mock_snapshot(),
+            true,
+            Default::default(),
+            1000,
+        );
+        let original = app.snapshot.clone();
+        let press =
+            |app: &mut AppState, code| app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        for query in ["Claude Code", "mcp-remote", ":35535"] {
+            press(&mut app, KeyCode::Char('/'));
+            for c in query.chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            assert!(!app.rows().is_empty());
+            press(&mut app, KeyCode::Enter);
+            press(&mut app, KeyCode::Esc);
+            assert!(app.filter.is_empty());
+        }
+        for sort in [Sort::Ram, Sort::Vram, Sort::Age, Sort::Tree] {
+            press(&mut app, KeyCode::Char('s'));
+            assert!(app.sort == sort);
+            if sort != Sort::Tree {
+                let rows = app.rows();
+                let metric = |row: &FlatRow| {
+                    let n = row.node().unwrap();
+                    match sort {
+                        Sort::Ram => n.rss_bytes,
+                        Sort::Vram => n.gpu_dedicated_bytes.unwrap_or(0),
+                        _ => n.age_secs,
+                    }
+                };
+                assert!(rows
+                    .windows(2)
+                    .all(|pair| metric(&pair[0]) >= metric(&pair[1])));
+            }
+        }
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('i'));
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| render_frame(f, &app)).unwrap();
+        let text = buffer_text(&term);
+        assert!(text.contains("5173") && text.contains("PROTECTED") && text.contains("9320"));
+        for c in ['x', 'X'] {
+            press(&mut app, KeyCode::Char(c));
+            assert_eq!(app.modal, ModalState::Inspect);
+        }
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.modal, ModalState::None);
+        assert_eq!(app.snapshot, original);
+    }
+
+    #[test]
     fn mock_dashboard_and_reap_totals() {
         let mut app = AppState::new(
             localtop_core::collect_mock_snapshot(),
@@ -1735,6 +1927,7 @@ mod tests {
             ModalState::ConfirmKillSelected,
             ModalState::ConfirmReapOrphans,
             ModalState::Help,
+            ModalState::Inspect,
         ];
         for (w, h) in [(80, 24), (120, 35)] {
             for modal in modals {
@@ -1771,6 +1964,7 @@ mod tests {
                     ModalState::ConfirmReapOrphans => {
                         assert!(txt.contains("Reap"), "missing reap modal at {w}x{h}");
                     }
+                    ModalState::Inspect => assert!(txt.contains("Process inspector")),
                     ModalState::Help => {
                         assert!(
                             txt.contains("Fail-Closed"),

@@ -65,6 +65,12 @@ pub fn agent_label(agent: AgentKind) -> &'static str {
         AgentKind::Codex => "Codex",
         AgentKind::Cursor => "Cursor",
         AgentKind::OpenCode => "OpenCode",
+        AgentKind::GeminiCli => "Gemini CLI",
+        AgentKind::Windsurf => "Windsurf / Cascade",
+        AgentKind::VsCode => "VS Code",
+        AgentKind::Cline => "Cline",
+        AgentKind::RooCode => "Roo Code",
+        AgentKind::LmStudio => "LM Studio",
         AgentKind::Unknown => "Unknown",
     }
 }
@@ -575,6 +581,7 @@ mod tests {
     #[test]
     fn render_once_table_shows_em_dash_for_unknown_vram() {
         let snap = Snapshot {
+            details: Default::default(),
             schema_version: SCHEMA_VERSION,
             timestamp_utc: "2026-12-30T12:00:00Z".to_string(),
             platform: "macos".to_string(),
