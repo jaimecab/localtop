@@ -124,17 +124,16 @@ fn query_exe_path(handle: HANDLE) -> Option<String> {
     }
 }
 
-fn query_memory(handle: HANDLE) -> (u64, u64) {
+fn working_set(handle: HANDLE) -> u64 {
     let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { zeroed() };
     pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
     let ok = unsafe { K32GetProcessMemoryInfo(handle, &mut pmc, pmc.cb) };
     if ok == 0 {
-        return (0, 0);
+        return 0;
     }
-    let rss = pmc.WorkingSetSize as u64;
-    let pagefile = pmc.PagefileUsage as u64;
-    let swap = pagefile.saturating_sub(rss);
-    (rss, swap)
+    // PagefileUsage measures committed memory. Subtracting the working set
+    // cannot tell us how many pages were actually swapped out.
+    pmc.WorkingSetSize as u64
 }
 
 fn read_remote_bytes(handle: HANDLE, addr: u64, len: usize) -> Option<Vec<u8>> {
@@ -271,7 +270,7 @@ pub fn collect_processes() -> Vec<RawProcess> {
             let mut age_secs = 0u64;
             let mut exe_path = None;
             let mut rss_bytes = 0u64;
-            let mut swap_bytes = 0u64;
+
             let mut vm_read_denied = false;
             let mut cmdline_raw = None;
             let mut cwd = None;
@@ -285,9 +284,7 @@ pub fn collect_processes() -> Vec<RawProcess> {
                     age_secs = now_ft.saturating_sub(ct) / 10_000_000;
                 }
                 exe_path = query_exe_path(limited.as_raw());
-                let (rss, swap) = query_memory(limited.as_raw());
-                rss_bytes = rss;
-                swap_bytes = swap;
+                rss_bytes = working_set(limited.as_raw());
             } else {
                 vm_read_denied = true;
             }
@@ -327,7 +324,7 @@ pub fn collect_processes() -> Vec<RawProcess> {
                 creation_time_raw,
                 age_secs,
                 rss_bytes,
-                swap_bytes,
+                swap_bytes: 0,
                 vm_read_denied,
                 is_wsl_vmmem,
             });

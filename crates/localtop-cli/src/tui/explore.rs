@@ -224,7 +224,10 @@ pub(super) fn inspector(f: &mut Frame, area: Rect, app: &AppState) {
         .map(|d| d.rss)
         .or_else(|| n.map(|n| n.rss_bytes))
         .or_else(|| protected.map(|p| p.rss_bytes));
-    let swap = detail.map(|d| d.swap).or_else(|| n.map(|n| n.swap_bytes));
+    let swap = detail
+        .map(|d| d.swap)
+        .or_else(|| n.map(|n| n.swap_bytes))
+        .filter(|_| s.mock_mode || s.platform == "linux");
     let gpu = s.gpu.per_process.iter().find(|g| g.pid == pid);
     let vram = gpu
         .and_then(|g| g.dedicated_bytes)

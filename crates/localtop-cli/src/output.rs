@@ -224,13 +224,21 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
 
     out.push_str("### KPIs\n\n");
     out.push_str("| Metric | Value |\n| --- | --- |\n");
-    let _ = writeln!(
-        out,
-        "| AI RAM + Swap | {} (RSS {} + Swap {}) |",
-        fmt_bytes(total_ai),
-        fmt_bytes(k.total_ai_rss_bytes),
-        fmt_bytes(k.total_ai_swap_bytes)
-    );
+    if !snapshot.mock_mode && snapshot.platform != "linux" {
+        let _ = writeln!(
+            out,
+            "| AI RAM (RSS) | {} (per-process swap unavailable) |",
+            fmt_bytes(k.total_ai_rss_bytes)
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "| AI RAM + Swap | {} (RSS {} + Swap {}) |",
+            fmt_bytes(total_ai),
+            fmt_bytes(k.total_ai_rss_bytes),
+            fmt_bytes(k.total_ai_swap_bytes)
+        );
+    }
     let _ = writeln!(
         out,
         "| MCP Active / Duplicate / Orphans / Detached | {} / {} / {} / {} |",

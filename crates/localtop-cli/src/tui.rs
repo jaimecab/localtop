@@ -628,7 +628,10 @@ fn render_kpi_bar(f: &mut Frame, area: Rect, app: &AppState) {
     let k = &app.snapshot.kpis;
     let total_ai = k.total_ai_rss_bytes.saturating_add(k.total_ai_swap_bytes);
 
-    let ram_val = if area.width >= 104 {
+    let rss_only = !app.snapshot.mock_mode && app.snapshot.platform != "linux";
+    let ram_val = if rss_only {
+        fmt_bytes(k.total_ai_rss_bytes)
+    } else if area.width >= 104 {
         format!(
             "{} ({}/{})",
             fmt_bytes(total_ai),
@@ -641,7 +644,11 @@ fn render_kpi_bar(f: &mut Frame, area: Rect, app: &AppState) {
     render_card(
         f,
         cols[0],
-        "RAM+Swap AI",
+        if rss_only {
+            "AI RAM (RSS)"
+        } else {
+            "RAM+Swap AI"
+        },
         ram_val,
         Style::default()
             .fg(Color::Cyan)
@@ -889,7 +896,7 @@ fn render_left_tree(f: &mut Frame, area: Rect, app: &AppState) {
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         )
-        .highlight_symbol("▶ ");
+        .highlight_symbol("> ");
 
     let mut state = ListState::default();
     if !app.ports_focus && !rows.is_empty() {
@@ -1347,7 +1354,7 @@ fn render_confirm_kill_modal(f: &mut Frame, area: Rect, app: &AppState) {
                 Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
             )),
             Line::from(format!(
-                "Agent: {}  |  Role: {}  |  RAM+Swap: {}",
+                "Agent: {}  |  Role: {}  |  Memory: {}",
                 agent_label(node.agent),
                 role_label(node.role),
                 fmt_bytes(total)
@@ -1937,6 +1944,17 @@ mod tests {
         assert_eq!(app.snapshot, original);
     }
 
+    #[test]
+    fn windows_live_uses_resident_memory_and_portable_marker() {
+        let mut s = test_snapshot(false);
+        s.mock_mode = false;
+        let app = AppState::new(s, false, ReapConfig::default(), 1000);
+        let mut term = Terminal::new(TestBackend::new(130, 36)).unwrap();
+        term.draw(|f| render_frame(f, &app)).unwrap();
+        let text = buffer_text(&term);
+        assert!(text.contains("AI RAM (RSS)") && !text.contains("RAM+Swap"));
+        assert_eq!(term.backend().buffer()[(1, 4)].symbol(), ">");
+    }
     #[test]
     fn mock_dashboard_and_reap_totals() {
         let mut app = AppState::new(
