@@ -27,6 +27,9 @@ fn has_headless_mcp_signature(cmdline_lower: &str) -> bool {
 /// Check whether a process belongs to the immutable exclusion list that must never be reaped.
 /// Returns `Some(category_reason)` when protected, `None` when eligible for further classification.
 pub fn is_immutable_exclusion(name: &str, cmdline: Option<&str>) -> Option<String> {
+    if crate::inference::detect(name, cmdline).is_some() {
+        return Some("inference_server".into());
+    }
     let norm = normalize_exe_name(name);
     let cmd_lower = cmdline.unwrap_or("").to_ascii_lowercase();
 
@@ -129,7 +132,7 @@ fn is_conhost(name: &str) -> bool {
 
 fn is_ollama_runner(proc_info: &RawProcess) -> bool {
     let norm = normalize_exe_name(&proc_info.name);
-    if matches!(norm.as_str(), "ollama_llama_server" | "llama-server") {
+    if norm == "ollama_llama_server" {
         return true;
     }
     if norm == "ollama" {
@@ -230,6 +233,9 @@ fn detect_agent(proc_info: &RawProcess) -> AgentKind {
 }
 
 fn is_agent_root(proc_info: &RawProcess) -> bool {
+    if crate::inference::backend(proc_info).is_some() {
+        return true;
+    }
     if let Some(agent) = crate::adapters::identify(proc_info) {
         return !matches!(agent, AgentKind::VsCode | AgentKind::Windsurf);
     }
@@ -589,6 +595,11 @@ fn build_preview(proc_info: &RawProcess) -> String {
 }
 
 fn is_notable_protected(proc_info: &RawProcess) -> Option<ProtectionReason> {
+    if crate::inference::backend(proc_info).is_some() {
+        return Some(ProtectionReason::ImmutableExclusion(
+            "inference_server".into(),
+        ));
+    }
     if crate::adapters::identify(proc_info).is_some() {
         return Some(ProtectionReason::ImmutableExclusion(
             "protected agent or editor".into(),
@@ -797,7 +808,10 @@ pub fn build_snapshot(
     for &rpid in &sorted_roots {
         let p = second_map[&rpid];
         let walk = walk_ancestors(p, &second_map, &root_pids, &systemd_user_pids);
-        let role = if walk.live_root_pid.is_some() {
+        let backend = crate::inference::backend(p);
+        let role = if backend.is_some() {
+            NodeRole::InferenceServer
+        } else if walk.live_root_pid.is_some() {
             NodeRole::Subagent
         } else {
             NodeRole::AgentRoot
@@ -813,7 +827,10 @@ pub fn build_snapshot(
         let (gpu_ded, gpu_shr, wddm_spill) = gpu_usage_for_pids(&[p.pid], &gpu_map);
         let node_ports = ports_for_pids(&[p.pid], &port_map);
 
-        let mut evidence = vec![format!("live {agent:?} process")];
+        let mut evidence = vec![backend.map_or_else(
+            || format!("live {agent:?} process"),
+            |b| format!("{} server entry point", b.label()),
+        )];
         if agent == AgentKind::LmStudio {
             evidence.push("local model server or runner".into());
         }
@@ -827,7 +844,7 @@ pub fn build_snapshot(
                 pid: p.pid,
                 ppid: p.ppid,
                 creation_time_raw: p.creation_time_raw,
-                display_name: p.name.clone(),
+                display_name: backend.map_or_else(|| p.name.clone(), |b| b.label().into()),
                 agent,
                 role,
                 state: ProcessState::Active,
@@ -1413,6 +1430,7 @@ pub fn build_snapshot(
     });
 
     let mut snapshot = Snapshot {
+        inference: crate::inference::list(second, ports),
         details: Default::default(),
         schema_version: SCHEMA_VERSION,
         timestamp_utc: process::utc_now_iso8601(),

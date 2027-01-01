@@ -91,6 +91,7 @@ pub fn role_label(role: NodeRole) -> &'static str {
         NodeRole::McpServer => "mcp",
         NodeRole::Helper => "helper",
         NodeRole::WslVm => "vmmem",
+        NodeRole::InferenceServer => "server",
         NodeRole::OllamaRunner => "ollama",
     }
 }
@@ -333,6 +334,9 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
         out.push('\n');
     }
 
+    for s in &snapshot.inference {
+        let _ = writeln!(out, "- {}", s.summary());
+    }
     // GPU & Ollama
     out.push_str("### GPU & Ollama\n\n");
     if snapshot.gpu.devices.is_empty() {
@@ -588,6 +592,7 @@ mod tests {
     #[test]
     fn render_once_table_shows_em_dash_for_unknown_vram() {
         let snap = Snapshot {
+            inference: vec![],
             details: Default::default(),
             schema_version: SCHEMA_VERSION,
             timestamp_utc: "2026-12-30T12:00:00Z".to_string(),

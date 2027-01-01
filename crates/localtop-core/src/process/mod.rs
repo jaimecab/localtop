@@ -303,10 +303,21 @@ pub(crate) fn launch_prefix(cmd: &str) -> &str {
     let norm = crate::classify::normalize_exe_name(exe.trim_matches('"'));
     let mut end = exe.len();
     let mut rest = cmd[end..].trim_start();
-    if matches!(
-        norm.as_str(),
-        "node" | "nodejs" | "npx" | "bun" | "python" | "python3" | "uv" | "uvx" | "deno" | "ruby"
-    ) {
+    if norm.starts_with("python3.")
+        || matches!(
+            norm.as_str(),
+            "node"
+                | "nodejs"
+                | "npx"
+                | "bun"
+                | "python"
+                | "python3"
+                | "uv"
+                | "uvx"
+                | "deno"
+                | "ruby"
+        )
+    {
         for _ in 0..4 {
             let arg = word(rest);
             if arg.is_empty() {

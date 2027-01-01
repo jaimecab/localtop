@@ -1009,6 +1009,9 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
 
     let mut lines: Vec<Line> = Vec::new();
     let gpu = &app.snapshot.gpu;
+    for s in &app.snapshot.inference {
+        lines.push(Line::styled(s.summary(), Style::default().fg(Color::Cyan)));
+    }
 
     if gpu.devices.is_empty() {
         lines.push(Line::from(vec![
@@ -1770,6 +1773,7 @@ mod tests {
         };
 
         Snapshot {
+            inference: vec![],
             details: Default::default(),
             schema_version: SCHEMA_VERSION,
             timestamp_utc: "2026-12-30T12:00:00Z".to_string(),

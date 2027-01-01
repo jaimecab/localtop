@@ -130,9 +130,7 @@ fn find_ollama_runner_processes(processes: &[RawProcess]) -> Vec<(u32, String)> 
                 .to_ascii_lowercase();
 
             let is_runner = name_lc.contains("ollama_llama_server")
-                || name_lc.contains("llama-server")
                 || cmd_lc.contains("ollama_llama_server")
-                || cmd_lc.contains("llama-server")
                 || (name_lc.starts_with("ollama") && cmd_lc.contains(" runner"))
                 || cmd_lc.contains("ollama runner");
 
@@ -173,12 +171,6 @@ fn correlate_runner_pid(
                 }
             }
         }
-    }
-
-    // Fallback: first unclaimed runner process.
-    if let Some((pid, _)) = runners.iter().find(|(pid, _)| !claimed.contains(pid)) {
-        claimed.insert(*pid);
-        return Some(*pid);
     }
 
     None

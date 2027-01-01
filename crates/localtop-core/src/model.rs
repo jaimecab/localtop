@@ -27,6 +27,7 @@ pub enum NodeRole {
     Helper,
     WslVm,
     OllamaRunner,
+    InferenceServer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -184,6 +185,7 @@ pub struct KpiSummary {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    pub inference: Vec<crate::inference::Server>,
     #[serde(skip)]
     pub details: std::collections::HashMap<u32, crate::inspect::ProcessDetail>,
     pub schema_version: u32,

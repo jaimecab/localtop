@@ -181,7 +181,9 @@ fn ollama_parses_stopping_stuck_vram_and_correlates_runner() {
     assert_eq!(qwen.size_cpu_bytes, 17_179_869_184u64 - 6_199_181_312u64);
     assert!(qwen.gpu_pct > 36.0 && qwen.gpu_pct < 36.2);
     assert!(!qwen.stuck_vram);
-    assert_eq!(qwen.runner_pid, Some(4200));
+    // Standalone llama.cpp is not an Ollama runner. Never guess by process order.
+    assert_eq!(qwen.runner_pid, None);
+    assert_eq!(qwen.context_length, None);
 
     let llama = &models[1];
     assert_eq!(llama.name, "llama3.2:8b");

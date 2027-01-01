@@ -941,3 +941,22 @@ fn lm_studio_runner_is_not_double_counted_as_ollama() {
     assert_eq!(s.trees[0].agent, AgentKind::LmStudio);
     assert!(s.orphans.is_empty());
 }
+
+#[test]
+fn inference_server_owns_only_its_own_listeners() {
+    let ps = [make_proc(100, 1, "llama-server", None, 50, 400)];
+    let mut ports = localtop_core::collect_mock_snapshot().ports;
+    ports.truncate(2);
+    ports[0].pid = 100;
+    let s = build_snapshot(
+        &ps,
+        &ps,
+        &ports,
+        &GpuSnapshot::default(),
+        &ReapConfig::default(),
+    );
+    assert_eq!(s.inference[0].ports, vec![ports[0].port]);
+    assert_eq!(s.trees[0].role, NodeRole::InferenceServer);
+    assert!(s.trees[0].protection.is_some());
+    assert_eq!(s.trees.len(), 1);
+}
