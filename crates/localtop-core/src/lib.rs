@@ -71,3 +71,11 @@ pub fn terminate_tree_checked(
 ) -> ReapOutcome {
     reap::terminate_tree_checked(targets, excluded_names)
 }
+
+fn loopback_only(url: &str) -> bool {
+    url.strip_prefix("http://127.0.0.1:")
+        .and_then(|s| s.split_once('/'))
+        .is_some_and(|(port, _)| {
+            port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|n| n > 0)
+        })
+}

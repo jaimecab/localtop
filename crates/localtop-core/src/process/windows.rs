@@ -1,5 +1,4 @@
 use crate::model::{ProcessIdentity, RawProcess};
-use crate::process::extract_env_markers_from_keys;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,14 +17,11 @@ use windows_sys::Win32::System::Threading::{
 /// 100-ns intervals between 1601-01-01 (FILETIME epoch) and 1970-01-01 (Unix epoch).
 const FILETIME_UNIX_EPOCH_DIFF: u64 = 116_444_736_000_000_000;
 const MAX_CMDLINE_BYTES: usize = 64 * 1024;
-const MAX_ENV_BYTES: usize = 256 * 1024;
 
 // Offsets inside 64-bit Windows PEB and RTL_USER_PROCESS_PARAMETERS.
 const PEB_PROCESS_PARAMETERS_OFFSET: usize = 0x20;
 const PARAMS_CURRENT_DIR_DOS_PATH_OFFSET: usize = 0x38;
 const PARAMS_COMMAND_LINE_OFFSET: usize = 0x70;
-const PARAMS_ENVIRONMENT_OFFSET: usize = 0x80;
-const PARAMS_ENVIRONMENT_SIZE_OFFSET: usize = 0x3F0;
 
 struct HandleGuard(HANDLE);
 
@@ -194,103 +190,9 @@ fn read_remote_unicode_string(handle: HANDLE, field_addr: u64, max_bytes: usize)
     }
 }
 
-fn read_env_markers_from_peb(handle: HANDLE, params_addr: u64) -> Vec<String> {
-    let Some(env_ptr) = read_remote_u64(handle, params_addr + PARAMS_ENVIRONMENT_OFFSET as u64)
-    else {
-        return Vec::new();
-    };
-    if env_ptr == 0 || env_ptr.checked_add(MAX_ENV_BYTES as u64).is_none() {
-        return Vec::new();
-    }
-
-    // Prefer EnvironmentSize when readable and sane, otherwise stream page-sized chunks up to MAX_ENV_BYTES.
-    let target_len = read_remote_u64(handle, params_addr + PARAMS_ENVIRONMENT_SIZE_OFFSET as u64)
-        .filter(|&sz| sz >= 2 && sz <= MAX_ENV_BYTES as u64 && sz % 2 == 0)
-        .map(|sz| sz as usize);
-
-    let mut raw_bytes = Vec::new();
-    if let Some(len) = target_len {
-        if let Some(buf) = read_remote_bytes(handle, env_ptr, len) {
-            raw_bytes = buf;
-        }
-    }
-
-    if raw_bytes.is_empty() {
-        const CHUNK: usize = 4096;
-        let mut offset = 0usize;
-        while offset < MAX_ENV_BYTES {
-            let to_read = (MAX_ENV_BYTES - offset).min(CHUNK);
-            let mut chunk = vec![0u8; to_read];
-            let mut read = 0usize;
-            let ok = unsafe {
-                ReadProcessMemory(
-                    handle,
-                    (env_ptr + offset as u64) as usize as *const c_void,
-                    chunk.as_mut_ptr() as *mut c_void,
-                    to_read,
-                    &mut read,
-                )
-            };
-            if ok == 0 || read < 2 {
-                break;
-            }
-            let even_read = read & !1;
-            raw_bytes.extend_from_slice(&chunk[..even_read]);
-            // Stop as soon as a double-NUL terminator (empty UTF-16 string) appears.
-            if has_double_utf16_nul(&raw_bytes) {
-                break;
-            }
-            offset += even_read;
-        }
-    }
-
-    extract_env_markers_from_utf16_block(&raw_bytes)
-}
-
-fn has_double_utf16_nul(bytes: &[u8]) -> bool {
-    let mut prev_zero = false;
-    for &pair in bytes.as_chunks::<2>().0 {
-        let unit = u16::from_ne_bytes(pair);
-        if unit == 0 {
-            if prev_zero {
-                return true;
-            }
-            prev_zero = true;
-        } else {
-            prev_zero = false;
-        }
-    }
-    false
-}
-
-fn extract_env_markers_from_utf16_block(bytes: &[u8]) -> Vec<String> {
-    let mut keys = Vec::new();
-    let mut cur = Vec::new();
-    for &pair in bytes.as_chunks::<2>().0 {
-        let unit = u16::from_ne_bytes(pair);
-        if unit == 0 {
-            if cur.is_empty() {
-                break;
-            }
-            // Extract ONLY the variable key before '='; never decode or keep the value.
-            let eq_pos = cur
-                .iter()
-                .position(|&c| c == u16::from(b'='))
-                .unwrap_or(cur.len());
-            let key = String::from_utf16_lossy(&cur[..eq_pos]);
-            keys.push(key);
-            cur.clear();
-        } else if cur.len() < 256 {
-            cur.push(unit);
-        }
-    }
-    extract_env_markers_from_keys(keys.iter().map(String::as_str))
-}
-
 struct PebDetails {
     cmdline: Option<String>,
     cwd: Option<String>,
-    env_markers: Vec<String>,
 }
 
 fn read_peb_details(handle: HANDLE) -> Option<PebDetails> {
@@ -333,13 +235,8 @@ fn read_peb_details(handle: HANDLE) -> Option<PebDetails> {
         params_addr + PARAMS_CURRENT_DIR_DOS_PATH_OFFSET as u64,
         MAX_CMDLINE_BYTES,
     );
-    let env_markers = read_env_markers_from_peb(handle, params_addr);
 
-    Some(PebDetails {
-        cmdline,
-        cwd,
-        env_markers,
-    })
+    Some(PebDetails { cmdline, cwd })
 }
 
 pub fn collect_processes() -> Vec<RawProcess> {
@@ -378,7 +275,6 @@ pub fn collect_processes() -> Vec<RawProcess> {
             let mut vm_read_denied = false;
             let mut cmdline_raw = None;
             let mut cwd = None;
-            let mut env_markers = Vec::new();
 
             if let Some(limited) =
                 HandleGuard::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })
@@ -403,7 +299,6 @@ pub fn collect_processes() -> Vec<RawProcess> {
                     if let Some(details) = read_peb_details(vm_handle.as_raw()) {
                         cmdline_raw = details.cmdline;
                         cwd = details.cwd;
-                        env_markers = details.env_markers;
                         if cmdline_raw.is_none() {
                             vm_read_denied = true;
                         }
@@ -427,7 +322,7 @@ pub fn collect_processes() -> Vec<RawProcess> {
                 cmdline: cmdline_raw.clone(),
                 cmdline_raw,
                 cwd,
-                env_markers,
+                env_markers: Vec::new(),
                 start_time_secs,
                 creation_time_raw,
                 age_secs,

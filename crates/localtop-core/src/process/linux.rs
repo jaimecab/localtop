@@ -175,16 +175,8 @@ pub fn collect_processes() -> Vec<crate::model::RawProcess> {
             }
         };
 
-        let env_markers = match fs::read(proc_dir.join("environ")) {
-            Ok(bytes) => parse_environ_markers(&bytes),
-            Err(e) => {
-                if e.kind() == ErrorKind::PermissionDenied {
-                    vm_read_denied = true;
-                }
-                Vec::new()
-            }
-        };
-
+        let env_markers = Vec::new();
+        vm_read_denied |= cmdline_raw.is_none();
         let (rss_bytes, swap_bytes) = match fs::read_to_string(proc_dir.join("status")) {
             Ok(status) => {
                 let rss = parse_proc_status_kb(&status, "VmRSS")

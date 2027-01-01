@@ -111,9 +111,12 @@ pub(crate) fn lm_listener(ports: &[PortBinding], procs: &[RawProcess]) -> Option
 }
 
 pub(crate) fn model_count(url: &str) -> Option<usize> {
+    if !crate::loopback_only(url) {
+        return None;
+    }
     let response = ureq::AgentBuilder::new()
         .redirects(0)
-        .timeout(Duration::from_millis(140))
+        .timeout(Duration::from_millis(65))
         .build()
         .get(url)
         .call()

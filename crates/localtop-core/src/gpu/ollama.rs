@@ -6,7 +6,7 @@ use serde::Deserialize;
 use crate::model::{OllamaModelInfo, RawProcess};
 
 pub const DEFAULT_OLLAMA_PS_URL: &str = "http://127.0.0.1:11434/api/ps";
-const OLLAMA_TIMEOUT: Duration = Duration::from_millis(150);
+const OLLAMA_TIMEOUT: Duration = Duration::from_millis(65);
 
 #[derive(Debug, Deserialize)]
 struct OllamaPsResponse {
@@ -32,11 +32,14 @@ pub fn collect_ollama(processes: &[RawProcess]) -> (bool, Vec<OllamaModelInfo>) 
     collect_ollama_at(DEFAULT_OLLAMA_PS_URL, processes)
 }
 
-/// Probe a specific Ollama `/api/ps` URL with strict 150ms synchronous timeouts.
+/// Probe a specific Ollama `/api/ps` URL with strict 65ms synchronous timeouts.
 ///
 /// Never blocks or panics; returns `(false, vec![])` on connection refusal, HTTP error,
 /// timeout, or malformed JSON.
 pub fn collect_ollama_at(url: &str, processes: &[RawProcess]) -> (bool, Vec<OllamaModelInfo>) {
+    if !crate::loopback_only(url) {
+        return (false, Vec::new());
+    }
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(OLLAMA_TIMEOUT)

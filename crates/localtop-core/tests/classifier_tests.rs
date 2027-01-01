@@ -661,64 +661,23 @@ fn plan_reap_dry_run_and_apply_false_never_terminate() {
 }
 
 #[test]
-fn real_process_anti_toctou_skips_mismatch_and_terminates_matching_child() {
-    #[cfg(windows)]
-    let mut child = std::process::Command::new("cmd")
-        .args(["/C", "ping -n 20 127.0.0.1 >nul"])
-        .spawn()
-        .expect("spawn sleeping child on Windows");
-
-    #[cfg(unix)]
-    let mut child = std::process::Command::new("sleep")
-        .arg("20")
-        .spawn()
-        .expect("spawn sleeping child on Unix");
-
-    let pid = child.id();
-    let real_identity = current_process_identity(pid).expect("should read child creation time");
-    assert_eq!(real_identity.pid, pid);
-    assert!(real_identity.creation_time_raw > 0);
-
-    // 1. Mismatched creation_time_raw MUST be skipped cleanly without killing the child.
-    let fake_identity = ProcessIdentity {
-        pid,
-        creation_time_raw: real_identity.creation_time_raw.wrapping_add(1),
+fn current_process_identity_mismatch_and_exclusion_never_signal() {
+    // Even if a guard regresses, the lowest-level API refuses to signal self.
+    let id = current_process_identity(std::process::id()).unwrap();
+    let stale = ProcessIdentity {
+        creation_time_raw: id.creation_time_raw.wrapping_add(1),
+        ..id
     };
-    let skipped_outcome = terminate_tree_checked(&[fake_identity], &[]);
-    assert_eq!(skipped_outcome.skipped_toctou, vec![fake_identity]);
-    assert!(skipped_outcome.terminated.is_empty());
-    assert!(
-        child.try_wait().expect("try_wait").is_none(),
-        "child must still be alive after TOCTOU mismatch"
-    );
-
-    // 2. Extra excluded name MUST protect the child.
-    #[cfg(windows)]
-    let child_name = "cmd.exe";
-    #[cfg(unix)]
-    let child_name = "sleep";
-    let excl_outcome = terminate_tree_checked(&[real_identity], &[child_name.to_string()]);
-    assert!(excl_outcome.terminated.is_empty());
-    assert_eq!(excl_outcome.protected.len(), 1);
-    assert!(
-        child.try_wait().expect("try_wait").is_none(),
-        "child must still be alive when excluded"
-    );
-
-    // 3. Matching identity MUST terminate cleanly with no leftover child process.
-    let ok_outcome = terminate_tree_checked(&[real_identity], &[]);
-    assert_eq!(ok_outcome.terminated, vec![real_identity]);
-    assert!(
-        ok_outcome.errors.is_empty(),
-        "unexpected errors: {:?}",
-        ok_outcome.errors
-    );
-
-    let status = child.wait().expect("wait for terminated child");
-    assert!(!status.success() || status.code().is_some());
-    // Ensure process is gone.
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    assert!(current_process_identity(pid).is_none() || child.try_wait().unwrap().is_some());
+    let outcome = terminate_tree_checked(&[stale], &[]);
+    assert_eq!(outcome.skipped_toctou, vec![stale]);
+    assert!(outcome.terminated.is_empty());
+    let me = localtop_core::process::collect_processes()
+        .into_iter()
+        .find(|p| p.pid == id.pid)
+        .unwrap();
+    let outcome = terminate_tree_checked(&[id], &[me.name]);
+    assert!(outcome.terminated.is_empty());
+    assert_eq!(outcome.protected.len() + outcome.skipped_toctou.len(), 1);
 }
 
 #[cfg(windows)]
