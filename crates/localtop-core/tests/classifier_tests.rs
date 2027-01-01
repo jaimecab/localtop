@@ -590,6 +590,7 @@ fn gpu_wddm_spill_ollama_stuck_and_wsl_kpis_populate_accurately() {
         }],
         ollama_reachable: true,
         ollama_models: vec![OllamaModelInfo {
+            context_length: Some(8192),
             name: "qwen3.8:27b".to_string(),
             size_bytes: 7_900_000_000,
             size_vram_bytes: 6_500_000_000,

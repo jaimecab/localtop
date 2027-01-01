@@ -54,7 +54,13 @@ pub enum Commands {
         #[arg(long)]
         dry_run: bool,
 
-        /// Terminate verified orphan MCP processes after anti-TOCTOU re-checks.
+        /// Include DETACHED workers with open channels in the preview. Protected by default.
+        #[arg(long)]
+        include_detached: bool,
+        /// Confirm cleanup. Required for DETACHED even with --apply. --dry-run always wins.
+        #[arg(long)]
+        yes: bool,
+        /// Legacy confirmation for ordinary orphans only.
         /// If both --dry-run and --apply are passed, --dry-run wins.
         #[arg(long)]
         apply: bool,
@@ -122,6 +128,8 @@ mod tests {
             Commands::Reap {
                 dry_run,
                 apply,
+                yes: _,
+                include_detached: _,
                 min_age,
                 mock,
                 json,
@@ -154,6 +162,8 @@ mod tests {
             Commands::Reap {
                 dry_run,
                 apply,
+                yes: _,
+                include_detached: _,
                 min_age,
                 mock,
                 json,

@@ -26,7 +26,7 @@ fn sum_tree_nodes(
         match node.state {
             ProcessState::Active => *active_mcp += 1,
             ProcessState::Duplicate => *duplicate_mcp += 1,
-            ProcessState::Orphan => {}
+            ProcessState::Orphan | ProcessState::Detached => {}
         }
     }
 
@@ -796,6 +796,7 @@ pub fn build_mock_snapshot() -> Snapshot {
 
     let ollama_models = vec![
         OllamaModelInfo {
+            context_length: Some(8192),
             name: "qwen3.8:27b".to_string(),
             size_bytes: 16 * GIB,
             size_vram_bytes: 5_912 * MIB,
@@ -807,6 +808,7 @@ pub fn build_mock_snapshot() -> Snapshot {
             runner_pid: Some(19204),
         },
         OllamaModelInfo {
+            context_length: Some(8192),
             name: "llama3.2:8b".to_string(),
             size_bytes: 4_800 * MIB,
             size_vram_bytes: 1_420 * MIB,
@@ -871,6 +873,7 @@ pub fn build_mock_snapshot() -> Snapshot {
         total_ai_swap_bytes,
         active_mcp_count,
         duplicate_mcp_count,
+        detached_mcp_count: 0,
         orphan_mcp_count: orphans.len(),
         orphan_reclaimable_bytes,
         local_ports_count,
@@ -884,8 +887,7 @@ pub fn build_mock_snapshot() -> Snapshot {
     };
 
     let warnings = vec![
-        "WDDM SPILL: qwen3.8:27b (pid 19204) spilled 1.4 GiB into shared system RAM over PCIe."
-            .to_string(),
+        "SHARED GPU MEM: qwen3.8:27b (pid 19204) uses 1.4 GiB of shared GPU memory.".to_string(),
         "STUCK-VRAM: llama3.2:8b (pid 19480) stuck in 'Stopping...' holding 1.4 GiB VRAM."
             .to_string(),
         "EXPOSED PORT: 0.0.0.0:35535 (mcp-remote, pid 18192) is bound to all interfaces."

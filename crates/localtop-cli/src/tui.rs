@@ -1,3 +1,4 @@
+mod baseline;
 mod explore;
 use explore::Sort;
 use std::collections::BTreeSet;
@@ -34,6 +35,7 @@ pub enum ModalState {
     ConfirmReapOrphans,
     Help,
     Inspect,
+    Baseline,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +68,7 @@ pub struct AppState {
     pub reap_config: ReapConfig,
     pub collapsed_roots: BTreeSet<u32>,
     pub selected_row: usize,
+    baseline: Option<baseline::Sample>,
     pub modal: ModalState,
     pub status_message: Option<String>,
     pub should_quit: bool,
@@ -94,6 +97,7 @@ impl AppState {
             reap_config,
             collapsed_roots: BTreeSet::new(),
             selected_row: 0,
+            baseline: None,
             modal: ModalState::None,
             status_message: None,
             should_quit: false,
@@ -294,6 +298,10 @@ impl AppState {
             return;
         };
 
+        if node.state == ProcessState::Detached {
+            self.modal = ModalState::None;
+            return;
+        }
         if self.mock_mode {
             let (removed_rss, removed_swap, removed_pids) = collect_subtree_stats(&node);
             let removed_total = removed_rss.saturating_add(removed_swap);
@@ -348,7 +356,7 @@ impl AppState {
             return;
         }
         match self.modal {
-            ModalState::Inspect => {
+            ModalState::Inspect | ModalState::Baseline => {
                 if matches!(
                     key.code,
                     KeyCode::Char('i' | 'q') | KeyCode::Esc | KeyCode::Enter
@@ -357,6 +365,16 @@ impl AppState {
                 }
             }
             ModalState::None => match key.code {
+                KeyCode::Char('b') => {
+                    self.baseline = Some(baseline::Sample::capture(&self.snapshot));
+                    self.status_message =
+                        Some("Baseline saved in RAM · v compare · B clear".into());
+                }
+                KeyCode::Char('B') => {
+                    self.baseline = None;
+                    self.status_message = None;
+                }
+                KeyCode::Char('v') => self.modal = ModalState::Baseline,
                 KeyCode::Char('q') => self.should_quit = true,
                 KeyCode::Up | KeyCode::Char('k') => self.move_up(),
                 KeyCode::Down | KeyCode::Char('j') => self.move_down(),
@@ -439,6 +457,9 @@ fn push_children(
 }
 
 fn collect_identities(node: &CollapsedNode, out: &mut Vec<ProcessIdentity>) {
+    if node.state == ProcessState::Detached {
+        return;
+    }
     if matches!(
         node.protection,
         Some(localtop_core::ProtectionReason::ImmutableExclusion(_))
@@ -496,7 +517,7 @@ fn accumulate_tree_kpis(
         match node.state {
             ProcessState::Active => *active_mcp += 1,
             ProcessState::Duplicate => *dup_mcp += 1,
-            ProcessState::Orphan => {}
+            ProcessState::Orphan | ProcessState::Detached => {}
         }
     }
     for child in &node.children {
@@ -588,6 +609,7 @@ pub fn render_frame(f: &mut Frame, app: &AppState) {
         ModalState::ConfirmKillSelected => render_confirm_kill_modal(f, area, app),
         ModalState::ConfirmReapOrphans => render_confirm_reap_modal(f, area, app),
         ModalState::Help => render_help_modal(f, area),
+        ModalState::Baseline => baseline::render(f, area, app),
         ModalState::Inspect => explore::inspector(f, area, app),
     }
 }
@@ -662,10 +684,8 @@ fn render_kpi_bar(f: &mut Frame, area: Rect, app: &AppState) {
         (None, Some(t)) => format!("—/{}", fmt_bytes(t)),
         (None, None) => "—".to_string(),
     };
-    let vram_val = if k.wddm_spill_alert && k.stuck_vram_alert {
+    let vram_val = if k.wddm_spill_alert {
         format!("{vram_base} !")
-    } else if k.wddm_spill_alert {
-        format!("{vram_base} SPILL")
     } else if k.stuck_vram_alert {
         format!("{vram_base} STUCK")
     } else {
@@ -763,6 +783,7 @@ fn render_left_tree(f: &mut Frame, area: Rect, app: &AppState) {
                     let state_color = match node.state {
                         ProcessState::Active => Color::Green,
                         ProcessState::Duplicate => Color::Yellow,
+                        ProcessState::Detached => Color::Magenta,
                         ProcessState::Orphan => Color::Red,
                     };
                     let total_mem = node.rss_bytes.saturating_add(node.swap_bytes);
@@ -1046,7 +1067,7 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
     if !spills.is_empty() || app.snapshot.kpis.wddm_spill_alert {
         lines.push(Line::from(vec![Span::styled(
             format!(
-                "  ! WDDM SPILL: {}{detail}",
+                "  ! SHARED GPU MEM: {}{detail}",
                 fmt_bytes(app.snapshot.kpis.wddm_spill_bytes)
             ),
             Style::default()
@@ -1055,7 +1076,12 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
         )]));
     }
 
-    lines.push(Line::from(""));
+    if !spills.is_empty() && area.height >= 14 {
+        lines.push(Line::styled(
+            "  POSSIBLE VRAM PRESSURE",
+            Style::default().fg(Color::Yellow),
+        ));
+    }
     if !gpu.ollama_reachable {
         lines.push(Line::from(Span::styled(
             "Ollama: unreachable (:11434)",
@@ -1084,6 +1110,12 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
                     Style::default().fg(Color::Cyan),
                 ),
             ];
+            if let Some(ctx) = model.context_length {
+                spans.push(Span::styled(
+                    format!(" ctx {ctx}"),
+                    Style::default().fg(Color::Gray),
+                ));
+            }
             if model.stuck_vram {
                 spans.push(Span::styled(
                     " STUCK-VRAM",
@@ -1095,7 +1127,7 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
     }
 
     if let Some(first_warn) = app.snapshot.warnings.iter().find(|w| {
-        !w.contains("WDDM SPILL") && !w.contains("STUCK-VRAM") && !w.contains("EXPOSED PORT")
+        !w.contains("SHARED GPU MEM") && !w.contains("STUCK-VRAM") && !w.contains("EXPOSED PORT")
     }) {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
@@ -1112,9 +1144,9 @@ fn render_footer(f: &mut Frame, area: Rect, app: &AppState) {
     let legend = if app.editing {
         " / Filter by name, agent or :port    Enter:Apply    Esc:Clear "
     } else if area.width >= 106 {
-        " j/k:Move  Tab:Focus  i:Inspect  /:Filter  s:Sort  Enter:Fold  d:Dry-run  x:Kill  X:Reap  ?:Help  q:Quit "
+        " j/k:Move  Tab:Focus  i:Inspect  /:Filter  s:Sort  b/v:Diff  d:Dry-run  x:Kill  X:Reap  ?:Help  q:Quit "
     } else {
-        " j/k:Move Tab:Focus i:Inspect /:Filter s:Sort d:Dry X:Reap ?:Help q:Quit "
+        " j/k Tab b/v:Diff i:Inspect /:Filter s:Sort d:Dry X:Reap ?:Help q:Quit "
     };
 
     if let Some(msg) = &app.status_message {
@@ -1708,6 +1740,7 @@ mod tests {
                 ollama_reachable: true,
                 ollama_models: vec![
                     OllamaModelInfo {
+                        context_length: Some(8192),
                         name: "qwen3.8:27b".to_string(),
                         size_bytes: 16 * 1024 * 1024 * 1024,
                         size_vram_bytes: 6 * 1024 * 1024 * 1024,
@@ -1719,6 +1752,7 @@ mod tests {
                         runner_pid: Some(7700),
                     },
                     OllamaModelInfo {
+                        context_length: Some(8192),
                         name: "llama3.2:8b".to_string(),
                         size_bytes: 4 * 1024 * 1024 * 1024,
                         size_vram_bytes: 2 * 1024 * 1024 * 1024,
@@ -1746,6 +1780,7 @@ mod tests {
                 total_ai_swap_bytes: 840 * 1024 * 1024,
                 active_mcp_count: 1,
                 duplicate_mcp_count: 0,
+                detached_mcp_count: 0,
                 orphan_mcp_count: 1,
                 orphan_reclaimable_bytes: 896 * 1024 * 1024,
                 local_ports_count: 2,
@@ -1819,7 +1854,7 @@ mod tests {
             warnings: if gpu_none {
                 vec![]
             } else {
-                vec!["WDDM SPILL active (1.4 GiB); exposed 0.0.0.0:35535".to_string()]
+                vec!["SHARED GPU MEM active (1.4 GiB); exposed 0.0.0.0:35535".to_string()]
             },
         }
     }
@@ -1904,7 +1939,7 @@ mod tests {
         term.draw(|f| render_frame(f, &app)).unwrap();
         let text = buffer_text(&term);
         assert!(text.contains("more") && text.contains("mcp-remote"));
-        assert_eq!(text.matches("WDDM SPILL").count(), 1);
+        assert_eq!(text.matches("SHARED GPU MEM").count(), 1);
         assert!(text.contains("PID 19204"));
         assert_eq!(term.backend().buffer()[(17, 4)].fg, Color::White);
         app.snapshot.ports.last_mut().unwrap().process_name =
@@ -1920,16 +1955,17 @@ mod tests {
     }
 
     #[test]
-    fn renders_all_modals_at_80x24_and_120x35_without_panic() {
+    fn renders_all_modals_at_supported_sizes() {
         let modals = [
             ModalState::None,
             ModalState::DryRun,
             ModalState::ConfirmKillSelected,
             ModalState::ConfirmReapOrphans,
             ModalState::Help,
+            ModalState::Baseline,
             ModalState::Inspect,
         ];
-        for (w, h) in [(80, 24), (120, 35)] {
+        for (w, h) in [(80, 24), (120, 35), (120, 36), (160, 45)] {
             for modal in modals {
                 let mut app =
                     AppState::new(test_snapshot(false), true, ReapConfig::default(), 1000);
@@ -1949,7 +1985,10 @@ mod tests {
                             txt.contains("EXPOSED"),
                             "missing EXPOSED port flag at {w}x{h}"
                         );
-                        assert!(txt.contains("WDDM SPILL"), "missing WDDM SPILL at {w}x{h}");
+                        assert!(
+                            txt.contains("SHARED GPU MEM"),
+                            "missing SHARED GPU MEM at {w}x{h}"
+                        );
                         assert!(txt.contains("STUCK-VRAM"), "missing STUCK-VRAM at {w}x{h}");
                     }
                     ModalState::DryRun => {
@@ -1964,6 +2003,7 @@ mod tests {
                     ModalState::ConfirmReapOrphans => {
                         assert!(txt.contains("Reap"), "missing reap modal at {w}x{h}");
                     }
+                    ModalState::Baseline => assert!(txt.contains("Baseline")),
                     ModalState::Inspect => assert!(txt.contains("Process inspector")),
                     ModalState::Help => {
                         assert!(

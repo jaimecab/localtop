@@ -16,6 +16,8 @@ struct OllamaPsResponse {
 
 #[derive(Debug, Deserialize)]
 struct OllamaPsModel {
+    #[serde(default)]
+    context_length: Option<u64>,
     name: String,
     #[serde(default)]
     size: u64,
@@ -98,6 +100,7 @@ pub fn collect_ollama_at(url: &str, processes: &[RawProcess]) -> (bool, Vec<Olla
             let runner_pid = correlate_runner_pid(&m.name, &runner_pids, &mut claimed);
 
             OllamaModelInfo {
+                context_length: m.context_length,
                 name: m.name,
                 size_bytes: m.size,
                 size_vram_bytes: m.size_vram,

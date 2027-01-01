@@ -681,6 +681,7 @@ fn collect_tree_stats(node: &CollapsedNode, kpis: &mut KpiSummary) {
         match node.state {
             ProcessState::Active => kpis.active_mcp_count += 1,
             ProcessState::Duplicate => kpis.duplicate_mcp_count += 1,
+            ProcessState::Detached => kpis.detached_mcp_count += 1,
             ProcessState::Orphan => kpis.orphan_mcp_count += 1,
         }
     }
@@ -1358,7 +1359,7 @@ pub fn build_snapshot(
     // Emit actionable warnings.
     if kpis.wddm_spill_alert {
         warnings.push(format!(
-            "WDDM SPILL detected: {} MiB shared GPU memory spilled to RAM",
+            "SHARED GPU MEM detected: {} MiB of shared GPU memory (possible VRAM pressure)",
             kpis.wddm_spill_bytes / (1024 * 1024)
         ));
     }

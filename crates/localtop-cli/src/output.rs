@@ -80,6 +80,7 @@ pub fn state_label(state: ProcessState) -> &'static str {
         ProcessState::Active => "ACTIVE",
         ProcessState::Duplicate => "DUP",
         ProcessState::Orphan => "ORPHAN",
+        ProcessState::Detached => "DETACHED",
     }
 }
 
@@ -96,6 +97,9 @@ pub fn role_label(role: NodeRole) -> &'static str {
 
 pub fn reason_label(reason: &ProtectionReason) -> String {
     match reason {
+        ProtectionReason::Detached => {
+            "DETACHED: protected by default. Preview with localtop reap --include-detached".into()
+        }
         ProtectionReason::LiveAncestor => "live ancestor".to_string(),
         ProtectionReason::ImmutableExclusion(rule) => format!("excluded: {rule}"),
         ProtectionReason::AccessDeniedFailClosed => "access denied (fail-closed)".to_string(),
@@ -142,7 +146,7 @@ fn render_node_rows(out: &mut String, node: &CollapsedNode, depth: usize) {
     }
     if node.wddm_spill {
         let shared = fmt_opt_bytes(node.gpu_shared_bytes);
-        flags.push(format!("WDDM SPILL ({shared})"));
+        flags.push(format!("SHARED GPU MEM ({shared})"));
     }
     if let Some(reason) = &node.protection {
         flags.push(reason_label(reason));
@@ -203,7 +207,10 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
     };
     let mut gpu_flags = Vec::new();
     if k.wddm_spill_alert {
-        gpu_flags.push(format!("WDDM SPILL ({})", fmt_bytes(k.wddm_spill_bytes)));
+        gpu_flags.push(format!(
+            "SHARED GPU MEM ({})",
+            fmt_bytes(k.wddm_spill_bytes)
+        ));
     }
     if k.stuck_vram_alert {
         gpu_flags.push("STUCK-VRAM".to_string());
@@ -371,7 +378,7 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
         for proc_gpu in spill_procs {
             let _ = writeln!(
                 out,
-                "- PID {}: dedicated {} | shared {} | **WDDM SPILL**",
+                "- PID {}: dedicated {} | shared {} | **SHARED GPU MEM**",
                 proc_gpu.pid,
                 fmt_opt_bytes(proc_gpu.dedicated_bytes),
                 fmt_opt_bytes(proc_gpu.shared_bytes),

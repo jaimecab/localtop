@@ -15,7 +15,27 @@ pub fn plan_reap(snapshot: &Snapshot, config: &ReapConfig) -> ReapOutcome {
         ..Default::default()
     };
 
-    for orphan in &snapshot.orphans {
+    for orphan in snapshot.orphans.iter().chain(
+        snapshot
+            .trees
+            .iter()
+            .filter(|n| n.state == crate::ProcessState::Detached),
+    ) {
+        let detached = orphan.state == crate::ProcessState::Detached;
+        if orphan.pid <= 1
+            || orphan.creation_time_raw == 0
+            || orphan.role != crate::NodeRole::McpServer
+            || (!detached && orphan.state != crate::ProcessState::Orphan)
+            || snapshot.protected.iter().any(|p| p.pid == orphan.pid)
+        {
+            continue;
+        }
+        let opted_in = detached
+            && config.include_detached
+            && orphan.protection == Some(ProtectionReason::Detached);
+        if detached && orphan.protection.is_none() {
+            continue;
+        }
         if let Some(reason) =
             is_immutable_exclusion(&orphan.display_name, Some(&orphan.cmdline_preview))
         {
@@ -29,7 +49,7 @@ pub fn plan_reap(snapshot: &Snapshot, config: &ReapConfig) -> ReapOutcome {
             continue;
         }
 
-        if let Some(prot_reason) = &orphan.protection {
+        if let Some(prot_reason) = orphan.protection.as_ref().filter(|_| !opted_in) {
             outcome.protected.push(ProtectedSummary {
                 pid: orphan.pid,
                 name: orphan.display_name.clone(),
@@ -76,13 +96,35 @@ pub fn plan_reap(snapshot: &Snapshot, config: &ReapConfig) -> ReapOutcome {
 /// and immutable exclusion check immediately before termination (anti-TOCTOU).
 pub fn execute_reap(snapshot: &Snapshot, config: &ReapConfig) -> ReapOutcome {
     let mut outcome = plan_reap(snapshot, config);
-    if !config.apply {
+    if !config.apply || snapshot.mock_mode {
         return outcome;
     }
 
     outcome.dry_run = false;
 
+    if outcome.candidates.is_empty() {
+        return outcome;
+    }
+    // New owners, changed channels and changed identities invalidate an old plan.
+    let fresh = crate::collect_snapshot(config);
+    let allowed = plan_reap(&fresh, config);
     for candidate in &outcome.candidates {
+        let was_detached = snapshot
+            .trees
+            .iter()
+            .any(|n| n.pid == candidate.identity.pid && n.state == crate::ProcessState::Detached);
+        let now_detached = fresh
+            .trees
+            .iter()
+            .any(|n| n.pid == candidate.identity.pid && n.state == crate::ProcessState::Detached);
+        if was_detached != now_detached
+            || !allowed.candidates.iter().any(|c| {
+                c.identity == candidate.identity && c.display_name == candidate.display_name
+            })
+        {
+            outcome.skipped_toctou.push(candidate.identity);
+            continue;
+        }
         // Wrapper PIDs have no recorded start time. Never signal them by PID alone.
         let result = terminate_tree_checked(&[candidate.identity], &[]);
         outcome.terminated.extend(result.terminated);

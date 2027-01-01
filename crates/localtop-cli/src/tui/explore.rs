@@ -123,6 +123,13 @@ impl AppState {
             KeyCode::Enter | KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
                 if self.ports_focus || self.sort != Sort::Tree || !self.filter.is_empty() => {}
             KeyCode::Char('x')
+                if self
+                    .selected_node()
+                    .is_some_and(|n| n.state == ProcessState::Detached) =>
+            {
+                self.status_message = Some("DETACHED protected · inspect with i".into());
+            }
+            KeyCode::Char('x')
                 if !self.ports_focus
                     && self.selected_node().is_some_and(|n| {
                         matches!(
@@ -132,6 +139,13 @@ impl AppState {
                     }) =>
             {
                 self.status_message = Some("Protected process · press i to inspect".into());
+            }
+            KeyCode::Char('x')
+                if self
+                    .selected_node()
+                    .is_some_and(|n| n.state == ProcessState::Detached) =>
+            {
+                self.status_message = Some("DETACHED protected · inspect with i".into());
             }
             KeyCode::Char('x')
                 if self.ports_focus || !self.filter.is_empty() || self.sort != Sort::Tree =>

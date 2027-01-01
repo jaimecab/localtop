@@ -1,5 +1,6 @@
 mod adapters;
 pub mod classify;
+mod detached;
 pub mod gpu;
 pub mod inspect;
 pub mod mock;
@@ -26,6 +27,7 @@ pub fn collect_with_options(config: &ReapConfig, probe_lm: bool) -> Snapshot {
     let ports = net::ports_for_snapshot(&second);
     let gpu = gpu::collect_gpu(&second, config.wddm_spill_threshold_bytes);
     let mut snapshot = classify::build_snapshot(&first, &second, &ports, &gpu, config);
+    detached::refine(&mut snapshot);
     if let Some(pid) = probe_lm
         .then(|| adapters::lm_listener(&ports, &second))
         .flatten()
