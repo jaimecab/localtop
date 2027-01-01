@@ -1,7 +1,7 @@
 mod baseline;
 mod explore;
 use explore::Sort;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, Stdout};
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,8 @@ use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Row, Table, Wrap,
+    Block, BorderType, Borders, Clear, Gauge, List, ListItem, ListState, Paragraph, Row, Sparkline,
+    Table, Wrap,
 };
 use ratatui::{Frame, Terminal};
 
@@ -56,12 +57,31 @@ pub enum FlatRow {
     },
 }
 
+/// Windows `conhost` + Consolas lack glyphs for `▁▂▃▅▆▇` and render them as `?`.
+/// Using CP437/Consolas-safe ` `, `▄`, `█` yields crisp multi-row sparklines on every OS.
+const CONSOLE_SAFE_BAR: ratatui::symbols::bar::Set = ratatui::symbols::bar::Set {
+    full: "█",
+    seven_eighths: "█",
+    three_quarters: "█",
+    five_eighths: "▄",
+    half: "▄",
+    three_eighths: "▄",
+    one_quarter: "▄",
+    one_eighth: "▄",
+    empty: " ",
+};
+
+const HISTORY_CAP: usize = 60;
+
 pub struct AppState {
     ports_focus: bool,
     port_index: usize,
+    show_all_ports: bool,
     sort: Sort,
     editing: bool,
     filter: String,
+    vram_history: VecDeque<u64>,
+    ram_history: VecDeque<u64>,
     pub snapshot: Snapshot,
     pub mock_mode: bool,
     pub lm_studio: bool,
@@ -85,13 +105,16 @@ impl AppState {
         interval_ms: u64,
     ) -> Self {
         let interval = Duration::from_millis(interval_ms.max(200));
-        Self {
+        let mut app = Self {
             snapshot,
             ports_focus: false,
             port_index: 0,
+            show_all_ports: false,
             sort: Sort::Tree,
             editing: false,
             filter: String::new(),
+            vram_history: VecDeque::with_capacity(HISTORY_CAP),
+            ram_history: VecDeque::with_capacity(HISTORY_CAP),
             mock_mode,
             lm_studio: false,
             reap_config,
@@ -104,6 +127,78 @@ impl AppState {
             interval,
             last_refresh: Instant::now(),
             refresh_count: 1,
+        };
+        if mock_mode {
+            app.seed_mock_history();
+        } else {
+            app.record_history();
+        }
+        app
+    }
+
+    fn seed_mock_history(&mut self) {
+        let cur_ram_mib = self
+            .snapshot
+            .kpis
+            .total_ai_rss_bytes
+            .saturating_add(self.snapshot.kpis.total_ai_swap_bytes)
+            / (1024 * 1024);
+        let ram_factors: [u64; 36] = [
+            34, 35, 38, 40, 41, 44, 43, 47, 50, 52, 54, 51, 56, 58, 60, 62, 65, 63, 68, 72, 74, 77,
+            81, 84, 83, 88, 91, 93, 95, 96, 98, 97, 99, 98, 100, 100,
+        ];
+        for f in ram_factors {
+            self.ram_history
+                .push_back(cur_ram_mib.saturating_mul(f) / 100);
+        }
+        if let Some(pct) = current_vram_pct(&self.snapshot) {
+            let vram_factors: [u64; 36] = [
+                20, 22, 24, 24, 28, 30, 34, 36, 35, 40, 44, 48, 52, 50, 56, 60, 63, 68, 70, 72, 71,
+                75, 78, 81, 84, 86, 88, 90, 92, 94, 95, 97, 98, 99, 100, 100,
+            ];
+            for f in vram_factors {
+                self.vram_history
+                    .push_back(pct.saturating_mul(f).div_ceil(100).min(100));
+            }
+        }
+    }
+
+    fn record_history(&mut self) {
+        let ram_mib = self
+            .snapshot
+            .kpis
+            .total_ai_rss_bytes
+            .saturating_add(self.snapshot.kpis.total_ai_swap_bytes)
+            / (1024 * 1024);
+        if self.ram_history.len() >= HISTORY_CAP {
+            self.ram_history.pop_front();
+        }
+        self.ram_history.push_back(ram_mib);
+        if let Some(pct) = current_vram_pct(&self.snapshot) {
+            if self.vram_history.len() >= HISTORY_CAP {
+                self.vram_history.pop_front();
+            }
+            self.vram_history.push_back(pct);
+        }
+    }
+
+    pub(super) fn visible_ports(&self) -> (Vec<&localtop_core::PortBinding>, usize, usize) {
+        let mut ai_dev = Vec::new();
+        let mut other = Vec::new();
+        for pb in &self.snapshot.ports {
+            if is_ai_or_dev_port(pb, &self.snapshot) {
+                ai_dev.push(pb);
+            } else {
+                other.push(pb);
+            }
+        }
+        if self.show_all_ports {
+            ai_dev.extend(other);
+            (ai_dev, 0, 0)
+        } else {
+            let hidden = other.len();
+            let hidden_exposed = other.iter().filter(|p| p.exposed).count();
+            (ai_dev, hidden, hidden_exposed)
         }
     }
 
@@ -149,9 +244,8 @@ impl AppState {
     }
 
     pub fn clamp_selection(&mut self) {
-        self.port_index = self
-            .port_index
-            .min(self.snapshot.ports.len().saturating_sub(1));
+        let visible_len = self.visible_ports().0.len();
+        self.port_index = self.port_index.min(visible_len.saturating_sub(1));
         let len = self.rows().len();
         if len == 0 {
             self.selected_row = 0;
@@ -221,7 +315,11 @@ impl AppState {
 
     fn replace_snapshot(&mut self, snapshot: Snapshot) {
         let selected = self.selected_node().map(|n| (n.pid, n.creation_time_raw));
-        let binding = self.snapshot.ports.get(self.port_index).cloned();
+        let binding = self
+            .visible_ports()
+            .0
+            .get(self.port_index)
+            .map(|p| (p.pid, p.port, p.local_addr.clone()));
         self.snapshot = snapshot;
         if let Some(i) = selected.and_then(|id| {
             self.rows().iter().position(|row| {
@@ -231,13 +329,16 @@ impl AppState {
         }) {
             self.selected_row = i;
         }
-        if let Some(i) = binding.and_then(|old| {
-            self.snapshot.ports.iter().position(|p| {
-                (p.pid, p.port, &p.local_addr) == (old.pid, old.port, &old.local_addr)
-            })
-        }) {
-            self.port_index = i;
+        if let Some((pid, port, addr)) = binding {
+            if let Some(i) =
+                self.visible_ports().0.iter().position(|p| {
+                    (p.pid, p.port, p.local_addr.as_str()) == (pid, port, addr.as_str())
+                })
+            {
+                self.port_index = i;
+            }
         }
+        self.record_history();
         self.refresh_count = self.refresh_count.saturating_add(1);
         self.last_refresh = Instant::now();
         self.clamp_selection();
@@ -267,6 +368,7 @@ impl AppState {
                 .ports
                 .retain(|p| !removed_pids.contains(&p.pid));
             recompute_kpis(&mut self.snapshot);
+            self.record_history();
             self.clamp_selection();
             self.status_message = Some(format!(
                 "Mock reap complete: reclaimed {} from {} orphan(s); 0 active sessions harmed.",
@@ -285,6 +387,7 @@ impl AppState {
                 outcome.errors.len()
             );
             self.snapshot = localtop_core::collect_with_options(&self.reap_config, self.lm_studio);
+            self.record_history();
             self.last_refresh = Instant::now();
             self.clamp_selection();
             self.status_message = Some(msg);
@@ -311,6 +414,7 @@ impl AppState {
                 .ports
                 .retain(|p| !removed_pids.contains(&p.pid));
             recompute_kpis(&mut self.snapshot);
+            self.record_history();
             self.clamp_selection();
             self.status_message = Some(format!(
                 "Mock kill: removed {} (PID {}), reclaimed {}.",
@@ -336,6 +440,7 @@ impl AppState {
                 outcome.errors.len()
             );
             self.snapshot = localtop_core::collect_with_options(&self.reap_config, self.lm_studio);
+            self.record_history();
             self.last_refresh = Instant::now();
             self.clamp_selection();
             self.status_message = Some(msg);
@@ -373,6 +478,15 @@ impl AppState {
                 KeyCode::Char('B') => {
                     self.baseline = None;
                     self.status_message = None;
+                }
+                KeyCode::Char('p') => {
+                    self.show_all_ports = !self.show_all_ports;
+                    self.clamp_selection();
+                    self.status_message = Some(if self.show_all_ports {
+                        "Ports: showing all listening sockets (p: AI/Dev only).".into()
+                    } else {
+                        "Ports: prioritized AI/Dev sockets (p: show all).".into()
+                    });
                 }
                 KeyCode::Char('v') => self.modal = ModalState::Baseline,
                 KeyCode::Char('q') => self.should_quit = true,
@@ -614,6 +728,124 @@ pub fn render_frame(f: &mut Frame, app: &AppState) {
     }
 }
 
+fn current_vram_pct(snapshot: &Snapshot) -> Option<u64> {
+    let used = snapshot.kpis.vram_used_bytes?;
+    let total = snapshot.kpis.vram_total_bytes?;
+    if total == 0 {
+        return None;
+    }
+    Some(
+        used.saturating_mul(100)
+            .saturating_add(total / 2)
+            .div_euclid(total)
+            .min(100),
+    )
+}
+
+fn vram_severity_color(pct: u64) -> Color {
+    if pct > 85 {
+        Color::Red
+    } else if pct >= 70 {
+        Color::Yellow
+    } else {
+        Color::Green
+    }
+}
+
+fn node_vram_bytes(node: &CollapsedNode, snapshot: &Snapshot) -> Option<u64> {
+    node.gpu_dedicated_bytes
+        .or_else(|| {
+            snapshot
+                .gpu
+                .per_process
+                .iter()
+                .find(|g| g.pid == node.pid)
+                .and_then(|g| g.dedicated_bytes)
+        })
+        .or_else(|| {
+            snapshot
+                .gpu
+                .ollama_models
+                .iter()
+                .find(|m| m.runner_pid == Some(node.pid))
+                .map(|m| m.size_vram_bytes)
+        })
+}
+
+fn tree_contains_pid(nodes: &[CollapsedNode], pid: u32) -> bool {
+    nodes
+        .iter()
+        .any(|n| n.pid == pid || tree_contains_pid(&n.children, pid))
+}
+
+fn is_ai_or_dev_port(pb: &localtop_core::PortBinding, snapshot: &Snapshot) -> bool {
+    if pb.agent != localtop_core::AgentKind::Unknown
+        || matches!(
+            pb.owner_state,
+            ProcessState::Orphan | ProcessState::Detached
+        )
+    {
+        return true;
+    }
+    if tree_contains_pid(&snapshot.trees, pb.pid)
+        || tree_contains_pid(&snapshot.orphans, pb.pid)
+        || snapshot.inference.iter().any(|s| s.pid == pb.pid)
+    {
+        return true;
+    }
+    let norm = pb.process_name.trim().to_ascii_lowercase();
+    let stem = norm.strip_suffix(".exe").unwrap_or(&norm);
+    matches!(
+        stem,
+        "ollama"
+            | "llama-server"
+            | "llama-cli"
+            | "lm-studio"
+            | "lmstudio"
+            | "vllm"
+            | "koboldcpp"
+            | "mlx_lm"
+            | "claude"
+            | "codex"
+            | "cursor"
+            | "opencode"
+            | "studiomcp"
+            | "mcp-remote"
+            | "node"
+            | "bun"
+            | "deno"
+            | "python"
+            | "python3"
+            | "uv"
+            | "uvx"
+            | "npx"
+            | "npm"
+            | "pnpm"
+            | "postgres"
+            | "mysqld"
+            | "mariadbd"
+            | "redis-server"
+            | "mongod"
+            | "docker"
+            | "dockerd"
+            | "com.docker.backend"
+            | "vite"
+            | "cargo"
+            | "rustc"
+            | "go"
+            | "java"
+            | "dotnet"
+            | "ruby"
+            | "php"
+            | "nginx"
+            | "caddy"
+            | "uvicorn"
+            | "gunicorn"
+            | "code"
+            | "windsurf"
+    )
+}
+
 fn render_kpi_bar(f: &mut Frame, area: Rect, app: &AppState) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
@@ -653,6 +885,7 @@ fn render_kpi_bar(f: &mut Frame, area: Rect, app: &AppState) {
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD),
+        Color::DarkGray,
     );
 
     let mcp_val = if k.duplicate_mcp_count > 0 && area.width >= 104 {
@@ -663,27 +896,65 @@ fn render_kpi_bar(f: &mut Frame, area: Rect, app: &AppState) {
     } else {
         format!("{} act / {} orph", k.active_mcp_count, k.orphan_mcp_count)
     };
-    let mcp_style = if k.orphan_mcp_count > 0 {
-        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+    let (mcp_style, mcp_border) = if k.orphan_mcp_count > 0 {
+        (
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            Color::Red,
+        )
     } else {
-        Style::default()
-            .fg(Color::Green)
-            .add_modifier(Modifier::BOLD)
+        (
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+            Color::DarkGray,
+        )
     };
-    render_card(f, cols[1], "MCP Active/Orphans", mcp_val, mcp_style);
+    render_card(
+        f,
+        cols[1],
+        "MCP Active/Orphans",
+        mcp_val,
+        mcp_style,
+        mcp_border,
+    );
 
     let ports_val = format!(
         "{} loc / {} exp",
         k.local_ports_count, k.exposed_ports_count
     );
-    let ports_style = if k.exposed_ports_count > 0 {
-        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+    let ai_dev_exposed = app
+        .snapshot
+        .ports
+        .iter()
+        .any(|p| p.exposed && is_ai_or_dev_port(p, &app.snapshot));
+    let (ports_style, ports_border) = if ai_dev_exposed {
+        (
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            Color::Red,
+        )
+    } else if k.exposed_ports_count > 0 {
+        (
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+            Color::Yellow,
+        )
     } else {
-        Style::default()
-            .fg(Color::Green)
-            .add_modifier(Modifier::BOLD)
+        (
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+            Color::DarkGray,
+        )
     };
-    render_card(f, cols[2], "Ports Local/Exposed", ports_val, ports_style);
+    render_card(
+        f,
+        cols[2],
+        "Ports Local/Exposed",
+        ports_val,
+        ports_style,
+        ports_border,
+    );
 
     let vram_base = match (k.vram_used_bytes, k.vram_total_bytes) {
         (Some(u), Some(t)) => format!("{}/{}", fmt_bytes(u), fmt_bytes(t)),
@@ -698,22 +969,46 @@ fn render_kpi_bar(f: &mut Frame, area: Rect, app: &AppState) {
     } else {
         vram_base
     };
-    let vram_style = if k.wddm_spill_alert || k.stuck_vram_alert {
-        Style::default()
-            .fg(Color::Yellow)
-            .add_modifier(Modifier::BOLD)
+    let (vram_style, vram_border) = if k.wddm_spill_alert || k.stuck_vram_alert {
+        (
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+            Color::Yellow,
+        )
+    } else if let Some(pct) = current_vram_pct(&app.snapshot) {
+        let c = vram_severity_color(pct);
+        (
+            Style::default().fg(c).add_modifier(Modifier::BOLD),
+            if pct > 85 {
+                Color::Red
+            } else {
+                Color::DarkGray
+            },
+        )
     } else {
-        Style::default()
-            .fg(Color::White)
-            .add_modifier(Modifier::BOLD)
+        (
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+            Color::DarkGray,
+        )
     };
-    render_card(f, cols[3], "VRAM/WDDM", vram_val, vram_style);
+    render_card(f, cols[3], "VRAM/WDDM", vram_val, vram_style, vram_border);
 }
 
-fn render_card(f: &mut Frame, area: Rect, title: &str, value: String, style: Style) {
+fn render_card(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    value: String,
+    style: Style,
+    border_color: Color,
+) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(border_color))
         .title(Span::styled(
             format!(" {title} "),
             Style::default().fg(Color::Gray),
@@ -816,6 +1111,21 @@ fn render_left_tree(f: &mut Frame, area: Rect, app: &AppState) {
                             Style::default().fg(Color::Cyan),
                         ),
                     ];
+                    if app.sort != Sort::Vram {
+                        if let Some(vram) = node_vram_bytes(node, &app.snapshot) {
+                            if vram >= 16 * 1024 * 1024 {
+                                let vcolor = if node.wddm_spill {
+                                    Color::Magenta
+                                } else {
+                                    Color::Yellow
+                                };
+                                spans.push(Span::styled(
+                                    format!(" {} VRAM", fmt_bytes(vram)),
+                                    Style::default().fg(vcolor),
+                                ));
+                            }
+                        }
+                    }
                     if !node.wrapper_chain.is_empty() && area.width >= 100 {
                         spans.push(Span::styled(
                             format!(" [{}]", fmt_wrapper_chain(&node.wrapper_chain)),
@@ -919,23 +1229,60 @@ fn render_left_tree(f: &mut Frame, area: Rect, app: &AppState) {
 }
 
 fn render_ports_pane(f: &mut Frame, area: Rect, app: &AppState) {
+    let (visible, hidden, hidden_exposed) = app.visible_ports();
+    let title = if app.show_all_ports {
+        " Listening Ports [All · p:AI/Dev] "
+    } else if hidden > 0 {
+        " Listening Ports [AI/Dev · p:All] "
+    } else {
+        " Listening Ports "
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .title(Span::styled(
-            " Listening Ports ",
+            title,
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ));
+    let block = if app.ports_focus {
+        block.border_style(Style::default().fg(Color::Cyan))
+    } else {
+        block
+    };
 
-    if app.snapshot.ports.is_empty() {
-        let empty = Paragraph::new("No listening ports detected.")
+    if visible.is_empty() {
+        let msg = if hidden > 0 {
+            format!(
+                "No AI/dev listeners · {hidden} other ({hidden_exposed} exp) · press p to show all"
+            )
+        } else {
+            "No listening ports detected.".to_string()
+        };
+        let empty = Paragraph::new(msg)
             .block(block)
-            .style(Style::default().fg(Color::DarkGray));
+            .style(Style::default().fg(if hidden_exposed > 0 {
+                Color::Yellow
+            } else {
+                Color::DarkGray
+            }))
+            .wrap(Wrap { trim: true });
         f.render_widget(empty, area);
         return;
     }
+
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let (table_area, hint_area) = if hidden > 0 && inner.height >= 3 {
+        let split = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(1), Constraint::Length(1)])
+            .split(inner);
+        (split[0], Some(split[1]))
+    } else {
+        (inner, None)
+    };
 
     let header = Row::new(vec!["Bind", "Port", "Proc", "Flag"]).style(
         Style::default()
@@ -943,17 +1290,22 @@ fn render_ports_pane(f: &mut Frame, area: Rect, app: &AppState) {
             .add_modifier(Modifier::BOLD),
     );
 
-    // Borders, three gaps, IPv4 bind, port and flag occupy 26 cells.
-    let proc_width = area.width.saturating_sub(26);
-    let table_rows: Vec<Row> = app
-        .snapshot
-        .ports
+    // Three column gaps, IPv4 bind, port and flag occupy 24 inner cells.
+    let proc_width = table_area.width.saturating_sub(24);
+    let table_rows: Vec<Row> = visible
         .iter()
         .map(|p| {
+            let is_ai_dev = is_ai_or_dev_port(p, &app.snapshot);
             let style = if p.exposed {
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
-            } else {
+                if is_ai_dev {
+                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::Yellow)
+                }
+            } else if is_ai_dev {
                 Style::default().fg(Color::Green)
+            } else {
+                Style::default().fg(Color::DarkGray)
             };
             let flag = if p.exposed { "EXPOSED" } else { "local" };
             Row::new(vec![
@@ -982,14 +1334,8 @@ fn render_ports_pane(f: &mut Frame, area: Rect, app: &AppState) {
         Constraint::Length(7),
     ];
 
-    let block = if app.ports_focus {
-        block.border_style(Style::default().fg(Color::Cyan))
-    } else {
-        block
-    };
     let table = Table::new(table_rows, widths)
         .header(header)
-        .block(block)
         .row_highlight_style(
             Style::default()
                 .fg(Color::White)
@@ -998,9 +1344,26 @@ fn render_ports_pane(f: &mut Frame, area: Rect, app: &AppState) {
         );
     let mut state = ratatui::widgets::TableState::default();
     if app.ports_focus {
-        state.select(Some(app.port_index));
+        state.select(Some(app.port_index.min(visible.len().saturating_sub(1))));
     }
-    f.render_stateful_widget(table, area, &mut state);
+    f.render_stateful_widget(table, table_area, &mut state);
+
+    if let Some(hint_rect) = hint_area {
+        let hint = if hidden_exposed > 0 {
+            format!(" +{hidden} other ({hidden_exposed} exp) · p:show all ")
+        } else {
+            format!(" +{hidden} other · p:show all ")
+        };
+        let hint_style = if hidden_exposed > 0 {
+            Style::default().fg(Color::Yellow)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(hint, hint_style))),
+            hint_rect,
+        );
+    }
 }
 
 fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
@@ -1013,18 +1376,24 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
 
-    let mut lines: Vec<Line> = Vec::new();
+    let mut top_lines: Vec<Line> = Vec::new();
     let gpu = &app.snapshot.gpu;
     if let Some(mem) = &app.snapshot.system_memory {
-        lines.push(Line::from(mem.summary()));
+        top_lines.push(Line::from(mem.summary()));
     }
     for s in &app.snapshot.inference {
-        lines.push(Line::styled(s.summary(), Style::default().fg(Color::Cyan)));
+        top_lines.push(Line::styled(s.summary(), Style::default().fg(Color::Cyan)));
     }
 
+    let mut gauge_data: Option<(u64, String)> = None;
     if gpu.devices.is_empty() {
-        lines.push(Line::from(vec![
+        top_lines.push(Line::from(vec![
             Span::styled("GPU: ", Style::default().fg(Color::Gray)),
             Span::styled("VRAM — (unavailable)", Style::default().fg(Color::DarkGray)),
         ]));
@@ -1035,7 +1404,7 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
                 fmt_opt_bytes(dev.used_vram_bytes),
                 fmt_opt_bytes(dev.total_vram_bytes)
             );
-            lines.push(Line::from(vec![
+            top_lines.push(Line::from(vec![
                 Span::styled(
                     format!("{} ", dev.name),
                     Style::default()
@@ -1054,12 +1423,24 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
             if let Some(temp) = dev.temperature_c {
                 detail.push_str(&format!("  {temp}°C"));
             }
-            lines.push(Line::from(Span::styled(
+            top_lines.push(Line::from(Span::styled(
                 detail,
                 Style::default().fg(Color::Cyan),
             )));
+            if gauge_data.is_none() {
+                if let (Some(u), Some(t)) = (dev.used_vram_bytes, dev.total_vram_bytes) {
+                    if t > 0 {
+                        let pct = u
+                            .saturating_mul(100)
+                            .saturating_add(t / 2)
+                            .div_euclid(t)
+                            .min(100);
+                        gauge_data = Some((pct, format!("{pct}% · {vram}")));
+                    }
+                }
+            }
             if let Some(note) = &dev.honesty_note {
-                lines.push(Line::from(Span::styled(
+                top_lines.push(Line::from(Span::styled(
                     if note.contains("PDH") {
                         "  NVML incl. reserve · PDH per PID".into()
                     } else {
@@ -1071,6 +1452,7 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
         }
     }
 
+    let mut bottom_lines: Vec<Line> = Vec::new();
     let spills: Vec<_> = gpu.per_process.iter().filter(|p| p.wddm_spill).collect();
     let detail = match spills.as_slice() {
         [] => String::new(),
@@ -1078,7 +1460,7 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
         many => format!(" ({} PIDs)", many.len()),
     };
     if !spills.is_empty() || app.snapshot.kpis.wddm_spill_alert {
-        lines.push(Line::from(vec![Span::styled(
+        bottom_lines.push(Line::from(vec![Span::styled(
             format!(
                 "  ! SHARED GPU MEM: {}{detail}",
                 fmt_bytes(app.snapshot.kpis.wddm_spill_bytes)
@@ -1090,18 +1472,18 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
     }
 
     if !spills.is_empty() && area.height >= 14 {
-        lines.push(Line::styled(
+        bottom_lines.push(Line::styled(
             "  POSSIBLE VRAM PRESSURE",
             Style::default().fg(Color::Yellow),
         ));
     }
     if !gpu.ollama_reachable {
-        lines.push(Line::from(Span::styled(
+        bottom_lines.push(Line::from(Span::styled(
             "Ollama: unreachable (:11434)",
             Style::default().fg(Color::DarkGray),
         )));
     } else if gpu.ollama_models.is_empty() {
-        lines.push(Line::from(Span::styled(
+        bottom_lines.push(Line::from(Span::styled(
             "Ollama: idle (0 models loaded)",
             Style::default().fg(Color::Green),
         )));
@@ -1135,32 +1517,247 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
                     Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
                 ));
             }
-            lines.push(Line::from(spans));
+            bottom_lines.push(Line::from(spans));
         }
     }
 
     if let Some(first_warn) = app.snapshot.warnings.iter().find(|w| {
         !w.contains("SHARED GPU MEM") && !w.contains("STUCK-VRAM") && !w.contains("EXPOSED PORT")
     }) {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
+        bottom_lines.push(Line::from(Span::styled(
             format!("! {first_warn}"),
             Style::default().fg(Color::Yellow),
         )));
     }
 
-    let para = Paragraph::new(lines).block(block).wrap(Wrap { trim: true });
-    f.render_widget(para, area);
+    let top_h = wrapped_line_count(&top_lines, inner.width).min(inner.height);
+    let remaining_after_top = inner.height.saturating_sub(top_h);
+    // Prioritize alerts and Ollama model rows (incl. STUCK-VRAM) over gauge/sparklines on tiny panes.
+    let bottom_h = wrapped_line_count(&bottom_lines, inner.width).min(remaining_after_top);
+    let extra_h = remaining_after_top.saturating_sub(bottom_h);
+    let gauge_h = if gauge_data.is_some() && extra_h >= 1 {
+        1
+    } else {
+        0
+    };
+    let charts_h = extra_h.saturating_sub(gauge_h);
+    let top_para = Paragraph::new(top_lines).wrap(Wrap { trim: true });
+    let bottom_para = Paragraph::new(bottom_lines).wrap(Wrap { trim: true });
+
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(top_h),
+            Constraint::Length(gauge_h),
+            Constraint::Length(bottom_h),
+            Constraint::Min(charts_h),
+        ])
+        .split(inner);
+
+    f.render_widget(top_para, sections[0]);
+
+    if gauge_h > 0 {
+        if let Some((pct, label)) = gauge_data {
+            let color = vram_severity_color(pct);
+            let gauge = Gauge::default()
+                .gauge_style(
+                    Style::default()
+                        .fg(color)
+                        .bg(Color::DarkGray)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .percent(pct as u16)
+                .label(Span::styled(
+                    label,
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            f.render_widget(gauge, sections[1]);
+        }
+    }
+
+    f.render_widget(bottom_para, sections[2]);
+
+    if charts_h >= 3 && (!app.vram_history.is_empty() || !app.ram_history.is_empty()) {
+        let chart_area = sections[3];
+        let show_both =
+            charts_h >= 6 && !app.vram_history.is_empty() && !app.ram_history.is_empty();
+        if show_both {
+            // Reserve 1 blank spacer row at top if height allows for cleaner visual separation.
+            let (pad, body_h) = if charts_h >= 7 {
+                (1, charts_h - 1)
+            } else {
+                (0, charts_h)
+            };
+            let vram_h = (body_h / 2).max(3);
+            let ram_h = body_h.saturating_sub(vram_h);
+            let rows = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(pad),
+                    Constraint::Length(1),
+                    Constraint::Length(vram_h.saturating_sub(1)),
+                    Constraint::Length(1),
+                    Constraint::Length(ram_h.saturating_sub(1)),
+                ])
+                .split(chart_area);
+
+            let cur_pct = app.vram_history.back().copied().unwrap_or(0);
+            let vcolor = vram_severity_color(cur_pct);
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("VRAM History ", Style::default().fg(Color::Gray)),
+                    Span::styled(
+                        format!("{cur_pct}%"),
+                        Style::default().fg(vcolor).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!(" ({} samples)", app.vram_history.len()),
+                        Style::default().fg(Color::DarkGray),
+                    ),
+                ])),
+                rows[1],
+            );
+            let vdata = pad_sparkline(&app.vram_history, rows[2].width as usize);
+            f.render_widget(
+                Sparkline::default()
+                    .data(&vdata)
+                    .max(100)
+                    .bar_set(CONSOLE_SAFE_BAR)
+                    .style(Style::default().fg(vcolor)),
+                rows[2],
+            );
+
+            let cur_ram_bytes = app
+                .snapshot
+                .kpis
+                .total_ai_rss_bytes
+                .saturating_add(app.snapshot.kpis.total_ai_swap_bytes);
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("AI RAM History ", Style::default().fg(Color::Gray)),
+                    Span::styled(
+                        fmt_bytes(cur_ram_bytes),
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ])),
+                rows[3],
+            );
+            let rdata = pad_sparkline(&app.ram_history, rows[4].width as usize);
+            let rmax = rdata.iter().copied().max().unwrap_or(1).max(1);
+            f.render_widget(
+                Sparkline::default()
+                    .data(&rdata)
+                    .max(rmax)
+                    .bar_set(CONSOLE_SAFE_BAR)
+                    .style(Style::default().fg(Color::Cyan)),
+                rows[4],
+            );
+        } else {
+            let rows = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(1),
+                    Constraint::Length(charts_h.saturating_sub(1)),
+                ])
+                .split(chart_area);
+            if !app.vram_history.is_empty() {
+                let cur_pct = app.vram_history.back().copied().unwrap_or(0);
+                let vcolor = vram_severity_color(cur_pct);
+                f.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled("VRAM History ", Style::default().fg(Color::Gray)),
+                        Span::styled(
+                            format!("{cur_pct}%"),
+                            Style::default().fg(vcolor).add_modifier(Modifier::BOLD),
+                        ),
+                    ])),
+                    rows[0],
+                );
+                let vdata = pad_sparkline(&app.vram_history, rows[1].width as usize);
+                f.render_widget(
+                    Sparkline::default()
+                        .data(&vdata)
+                        .max(100)
+                        .bar_set(CONSOLE_SAFE_BAR)
+                        .style(Style::default().fg(vcolor)),
+                    rows[1],
+                );
+            } else {
+                let cur_ram_bytes = app
+                    .snapshot
+                    .kpis
+                    .total_ai_rss_bytes
+                    .saturating_add(app.snapshot.kpis.total_ai_swap_bytes);
+                f.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled("AI RAM History ", Style::default().fg(Color::Gray)),
+                        Span::styled(
+                            fmt_bytes(cur_ram_bytes),
+                            Style::default()
+                                .fg(Color::Cyan)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ])),
+                    rows[0],
+                );
+                let rdata = pad_sparkline(&app.ram_history, rows[1].width as usize);
+                let rmax = rdata.iter().copied().max().unwrap_or(1).max(1);
+                f.render_widget(
+                    Sparkline::default()
+                        .data(&rdata)
+                        .max(rmax)
+                        .bar_set(CONSOLE_SAFE_BAR)
+                        .style(Style::default().fg(Color::Cyan)),
+                    rows[1],
+                );
+            }
+        }
+    }
+}
+
+fn wrapped_line_count(lines: &[Line], width: u16) -> u16 {
+    let w = width.max(1) as usize;
+    lines
+        .iter()
+        .map(|l| {
+            let len = l.width();
+            if len == 0 {
+                1usize
+            } else {
+                len.div_ceil(w)
+            }
+        })
+        .sum::<usize>()
+        .min(u16::MAX as usize) as u16
+}
+
+fn pad_sparkline(history: &VecDeque<u64>, width: usize) -> Vec<u64> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let slice: Vec<u64> = history.iter().copied().collect();
+    if slice.len() >= width {
+        slice[slice.len() - width..].to_vec()
+    } else {
+        let mut out = vec![0u64; width - slice.len()];
+        out.extend(slice);
+        out
+    }
 }
 
 fn render_footer(f: &mut Frame, area: Rect, app: &AppState) {
     let legend = if app.editing {
         " / Filter by name, agent or :port    Enter:Apply    Esc:Clear "
-    } else if area.width >= 106 {
-        " j/k:Move  Tab:Focus  i:Inspect  /:Filter  s:Sort  b/v:Diff  d:Dry-run  x:Kill  X:Reap  ?:Help  q:Quit "
+    } else if area.width >= 114 {
+        " j/k:Move  Tab:Focus  i:Inspect  /:Filter  s:Sort  p:Ports  b/v:Diff  d:Dry-run  x:Kill  X:Reap  ?:Help  q:Quit "
     } else {
-        " j/k Tab b/v:Diff i:Inspect /:Filter s:Sort d:Dry X:Reap ?:Help q:Quit "
+        " j/k Tab i /:Filter s:Sort p:Ports b/v d:Dry X:Reap ?:Help q:Quit "
     };
+    let bar_style = Style::default().bg(Color::DarkGray).fg(Color::White);
 
     if let Some(msg) = &app.status_message {
         let rows = Layout::default()
@@ -1176,21 +1773,9 @@ fn render_footer(f: &mut Frame, area: Rect, app: &AppState) {
             ))),
             rows[0],
         );
-        f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                legend,
-                Style::default().bg(Color::DarkGray).fg(Color::White),
-            ))),
-            rows[1],
-        );
+        f.render_widget(Paragraph::new(legend).style(bar_style), rows[1]);
     } else {
-        f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                legend,
-                Style::default().bg(Color::DarkGray).fg(Color::White),
-            ))),
-            area,
-        );
+        f.render_widget(Paragraph::new(legend).style(bar_style), area);
     }
 }
 
@@ -1482,7 +2067,7 @@ fn render_help_modal(f: &mut Frame, area: Rect) {
         )),
         Line::from("  ↑/↓ or j/k : move selection     Enter/Space/←/→ : fold/unfold root"),
         Line::from("  b save baseline in RAM   v compare changes   B clear baseline"),
-        Line::from("  Tab : focus   i : inspect   / : filter   Esc : clear   s : sort"),
+        Line::from("  Tab : focus   i : inspect   / : filter   Esc : clear   s : sort   p : ports"),
         Line::from("  d : dry-run proof modal         x : kill selected tree (confirm)"),
         Line::from("  X : reap verified ORPHANS       r : refresh   ? : help   q : quit"),
         Line::from(""),
@@ -2079,5 +2664,128 @@ mod tests {
         assert!(ram_after < ram_before);
         let msg = app.status_message.unwrap();
         assert!(msg.contains("0 active sessions harmed"));
+    }
+
+    #[test]
+    fn vram_gauge_and_sparkline_render_and_respect_honest_none() {
+        let app = AppState::new(test_snapshot(false), true, ReapConfig::default(), 1000);
+        let mut term = Terminal::new(TestBackend::new(130, 36)).unwrap();
+        term.draw(|f| render_frame(f, &app)).unwrap();
+        let txt = buffer_text(&term);
+        assert!(txt.contains("79%"), "expected VRAM gauge pct in:\n{txt}");
+        assert!(txt.contains("VRAM History"));
+        assert!(txt.contains("AI RAM History"));
+        for forbidden in ['▁', '▂', '▃', '▅', '▆', '▇'] {
+            assert!(
+                !txt.contains(forbidden),
+                "console-unsafe bar glyph {forbidden:?} rendered"
+            );
+        }
+
+        let none_app = AppState::new(test_snapshot(true), true, ReapConfig::default(), 1000);
+        let mut term_none = Terminal::new(TestBackend::new(120, 35)).unwrap();
+        term_none.draw(|f| render_frame(f, &none_app)).unwrap();
+        let none_txt = buffer_text(&term_none);
+        assert!(none_txt.contains("VRAM: — / —"));
+        assert!(!none_txt.contains("VRAM History"));
+        assert!(!none_txt.contains("0%"));
+        assert!(!none_txt.contains("0 MB"));
+    }
+
+    #[test]
+    fn ports_noise_filter_prioritizes_ai_dev_and_toggles_with_p() {
+        let mut s = test_snapshot(false);
+        s.ports.push(PortBinding {
+            port: 7768,
+            local_addr: "127.0.0.1".into(),
+            protocol: "tcp".into(),
+            pid: 4001,
+            process_name: "Spotify.exe".into(),
+            exposed: false,
+            owner_state: ProcessState::Active,
+            agent: AgentKind::Unknown,
+        });
+        s.ports.push(PortBinding {
+            port: 49701,
+            local_addr: "0.0.0.0".into(),
+            protocol: "tcp".into(),
+            pid: 4002,
+            process_name: "OVRServer_x64.exe".into(),
+            exposed: true,
+            owner_state: ProcessState::Active,
+            agent: AgentKind::Unknown,
+        });
+        let mut app = AppState::new(s, true, ReapConfig::default(), 1000);
+        let mut term = Terminal::new(TestBackend::new(130, 36)).unwrap();
+        term.draw(|f| render_frame(f, &app)).unwrap();
+        let txt = buffer_text(&term);
+        assert!(!txt.contains("OVRServer_x64.exe"));
+        assert!(!txt.contains("Spotify.exe"));
+        assert!(txt.contains("ollama.exe"));
+        assert!(txt.contains("+2 other (1 exp)"));
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert!(app.show_all_ports);
+        term.draw(|f| render_frame(f, &app)).unwrap();
+        let txt_all = buffer_text(&term);
+        assert!(txt_all.contains("OVRServer_x64.exe"));
+        assert!(txt_all.contains("Spotify.exe"));
+        assert!(txt_all.contains("[All · p:AI/Dev]"));
+
+        // Inspecting last visible port targets OVRServer_x64.exe (PID 4002).
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        for _ in 0..4 {
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        term.draw(|f| render_frame(f, &app)).unwrap();
+        assert!(buffer_text(&term).contains("4002"));
+    }
+
+    #[test]
+    fn tree_displays_vram_badge_for_gpu_process() {
+        let mut s = test_snapshot(false);
+        s.trees.push(CollapsedNode {
+            pid: 7700,
+            ppid: 3002,
+            creation_time_raw: 1009,
+            display_name: "llama-server.exe".into(),
+            agent: AgentKind::Unknown,
+            role: NodeRole::OllamaRunner,
+            state: ProcessState::Active,
+            protection: Some(ProtectionReason::ImmutableExclusion("llama-server".into())),
+            evidence: vec![],
+            rss_bytes: 745 * 1024 * 1024,
+            swap_bytes: 0,
+            wrapper_pids: vec![],
+            wrapper_chain: vec![],
+            age_secs: 600,
+            cmdline_preview: "llama-server".into(),
+            ports: vec![61153],
+            gpu_dedicated_bytes: None,
+            gpu_shared_bytes: None,
+            wddm_spill: false,
+            children: vec![],
+        });
+        let app = AppState::new(s, true, ReapConfig::default(), 1000);
+        let mut term = Terminal::new(TestBackend::new(130, 36)).unwrap();
+        term.draw(|f| render_frame(f, &app)).unwrap();
+        let txt = buffer_text(&term);
+        assert!(txt.contains("5.0 GiB VRAM"), "expected VRAM badge:\n{txt}");
+    }
+
+    #[test]
+    fn footer_fills_full_terminal_width() {
+        let app = AppState::new(test_snapshot(false), true, ReapConfig::default(), 1000);
+        for (w, h) in [(80, 24), (120, 35), (160, 45)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| render_frame(f, &app)).unwrap();
+            let buf = term.backend().buffer();
+            assert_eq!(
+                buf[(w - 1, h - 1)].bg,
+                Color::DarkGray,
+                "footer gap at {w}x{h}"
+            );
+        }
     }
 }
