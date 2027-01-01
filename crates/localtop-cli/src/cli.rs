@@ -28,7 +28,7 @@ pub struct Cli {
     pub interval: u64,
 
     /// Minimum orphan age in seconds before a process is eligible for cleanup.
-    #[arg(long, default_value_t = 90)]
+    #[arg(long, global = true, default_value_t = 90)]
     pub min_age: u64,
 
     #[command(subcommand)]
@@ -64,10 +64,6 @@ pub enum Commands {
         /// If both --dry-run and --apply are passed, --dry-run wins.
         #[arg(long)]
         apply: bool,
-
-        /// Minimum orphan age in seconds before a process is eligible.
-        #[arg(long, default_value_t = 90)]
-        min_age: u64,
 
         /// Use deterministic mock snapshot data (never terminates real PIDs).
         #[arg(long)]
@@ -138,13 +134,12 @@ mod tests {
                 apply,
                 yes: _,
                 include_detached: _,
-                min_age,
                 mock,
                 json,
             } => {
                 assert!(!dry_run);
                 assert!(!apply);
-                assert_eq!(min_age, 90);
+                assert_eq!(cli.min_age, 90);
                 assert!(!mock);
                 assert!(!json);
                 assert!(!effective_apply(dry_run, apply, false, false));
@@ -172,13 +167,12 @@ mod tests {
                 apply,
                 yes: _,
                 include_detached: _,
-                min_age,
                 mock,
                 json,
             } => {
                 assert!(dry_run);
                 assert!(apply);
-                assert_eq!(min_age, 120);
+                assert_eq!(cli.min_age, 120);
                 assert!(mock);
                 assert!(json);
                 assert!(!effective_apply(dry_run, apply, false, false));
