@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: jaimecab.localtop
+PackageVersion: 0.3.0
+PackageLocale: en-US
+Publisher: jaimecab
+PublisherUrl: https://github.com/jaimecab
+PublisherSupportUrl: https://github.com/jaimecab/localtop/issues
+PackageName: localtop
+PackageUrl: https://github.com/jaimecab/localtop
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/jaimecab/localtop/blob/main/LICENSE
+Copyright: Copyright (c) jaimecab
+ShortDescription: Rust terminal monitor for coding agents, MCP process trees, listening ports and GPU memory.
+Description: >-
+  Cross-platform, synchronous (< 2 MiB) terminal dashboard for Claude Code, Codex CLI,
+  Cursor, OpenCode, Ollama and WSL2. Inspect MCP ownership, session baseline diffs,
+  WDDM/NVML/DRM GPU memory and preview orphan cleanup safely with dry-run defaults.
+Moniker: localtop
+Tags:
+  - cli
+  - tui
+  - rust
+  - ratatui
+  - mcp
+  - ollama
+  - vram
+  - process-monitor
+ReleaseNotesUrl: https://github.com/jaimecab/localtop/releases/tag/v0.3.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

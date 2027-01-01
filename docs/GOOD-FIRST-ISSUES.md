@@ -1,51 +1,32 @@
-# Good First Issues
+# Starter & Help Wanted Tasks
 
-Twelve decoupled, well-scoped tasks suitable for new contributors. Every issue follows the repository rules: zero shellouts, no `tokio`, fail-closed safety, and cross-platform unit tests.
+Decoupled, well-scoped tasks aligned with our open GitHub issues. Every task follows the repository rules: zero shellouts, no `tokio`, `< 2 MiB` stripped release binary, fail-closed safety, and cross-platform unit tests.
 
-## 1. Gemini CLI adapter
-- **Scope:** `crates/localtop-core/src/model.rs`, `classify.rs`, `crates/localtop-cli/src/output.rs`
-- **Goal:** Detect Gemini CLI sessions and child MCP workers (process name + cmdline markers), add `AgentKind::GeminiCli`, and add classifier tests for live and orphaned trees.
+## 1. Wire `ContainerRuntime` cgroup hints into Linux collector and inspector
+- **Follow-up to PR #7** (`parse_cgroup_runtime`)
+- **Scope:** `crates/localtop-core/src/process/linux.rs`, `model.rs`, `crates/localtop-cli/src/tui/explore.rs`
+- **Goal:** Attach the parsed `Option<ContainerRuntime>` (`docker` / `podman` / `kubernetes`) during Linux process collection without exposing raw cgroup paths or container IDs, and display it as a compact badge in the read-only inspector (`i`).
 
-## 2. Windsurf adapter
-- **Scope:** `crates/localtop-core/src/classify.rs`
-- **Goal:** Recognize Windsurf IDE agent processes and its MCP children while keeping the editor itself on the immutable exclusion list.
+## 2. Parse local vLLM `/metrics` Prometheus text
+- **Scope:** `crates/localtop-core/src/inference.rs` (pure parser + anonymized fixture tests)
+- **Goal:** Parse Prometheus exposition text from local vLLM `/metrics` (loopback only, `65 ms` timeout, no redirects) for KV-cache utilization and running/waiting request counts without adding heavy dependencies.
 
-## 3. Kiro adapter
-- **Scope:** `crates/localtop-core/src/classify.rs`
-- **Goal:** Recognize Kiro agent sessions and MCP workers with fixture tests covering wrapper collapse (`cmd`/`sh` -> `npx` -> `node`).
+## 3. `--theme high-contrast` TUI palette
+- **Scope:** `crates/localtop-cli/src/cli.rs`, `crates/localtop-cli/src/tui.rs`
+- **Goal:** Add `--theme high-contrast` using colorblind-safe colors and explicit text badges (`[EXPOSED]`, `[ORPHAN]`, `[PROTECTED]`, `[DETACHED]`), verified with `TestBackend` at `80x24` and `120x35`.
 
-## 4. LM Studio `/v1/models` runner probe
-- **Scope:** `crates/localtop-core/src/gpu/`
-- **Goal:** Add an optional synchronous `ureq` probe (150 ms timeout) against `http://127.0.0.1:1234/v1/models` and correlate loaded models to local LM Studio runner PIDs.
+## 4. Read-only MCP server mode (`localtop mcp --readonly`)
+- **Scope:** New subcommand in `crates/localtop-cli/src/`
+- **Goal:** Expose snapshot JSON (`schema_version = 2`) and `plan_reap` dry-run output over stdio as read-only MCP tools. Never expose destructive termination or `reap --apply` tools.
 
-## 5. vLLM metrics probe
-- **Scope:** `crates/localtop-core/src/gpu/`
-- **Goal:** Parse Prometheus text metrics from local vLLM `/metrics` (150 ms timeout) for KV-cache utilization and running request counts without adding heavy dependencies.
+## 5. Kiro agent adapter and wrapper collapse fixtures
+- **Scope:** `crates/localtop-core/src/adapters.rs`, `classify.rs`, `tests/classifier_tests.rs`
+- **Goal:** Recognize Kiro agent sessions and child MCP workers with fixture tests covering wrapper collapse (`cmd`/`sh` -> `npx`/`uvx` -> worker) while keeping the editor itself on the immutable exclusion list.
 
-## 6. `--wsl` bridge
-- **Scope:** `crates/localtop-cli/src/cli.rs`, `crates/localtop-core/src/process/`
-- **Goal:** Add an opt-in `--wsl` mode on Windows to correlate processes inside the default WSL2 distro alongside the aggregate `vmmemWSL` node.
-
-## 7. Read-only MCP server mode
-- **Scope:** New subcommand `localtop mcp --readonly`
-- **Goal:** Expose snapshot JSON and `plan_reap` dry-run output over stdio as read-only MCP tools (never expose destructive termination tools).
-
-## 8. Linux cgroup container namespace tagging
-- **Scope:** `crates/localtop-core/src/process/linux.rs`
-- **Goal:** Parse `/proc/<pid>/cgroup` to tag containerized processes (Docker/Podman/Kubernetes) with a pure parser tested on all platforms.
-
-## 9. AMD/Intel `fdinfo` fixture suite
+## 6. AMDGPU and Intel DRM `fdinfo` anonymized fixture suite (Issue #4)
 - **Scope:** `crates/localtop-core/src/gpu/linux_drm.rs`, tests
 - **Goal:** Expand `parse_fdinfo_vram_bytes` test fixtures with real-world anonymized AMDGPU and Intel `i915`/`xe` `fdinfo` samples (`KiB`, `MiB`, `B`, multi-engine).
 
-## 10. Homebrew formula template
-- **Scope:** `packaging/homebrew/localtop.rb`
-- **Goal:** Add a release-ready Homebrew formula template referencing `x86_64-apple-darwin` and `aarch64-apple-darwin` tarballs and SHA-256 checksums from `SHA256SUMS.txt`.
-
-## 11. Winget manifest template
+## 7. Portable Windows x64 WinGet manifest submission (Issue #6)
 - **Scope:** `packaging/winget/`
-- **Goal:** Add `version`, `defaultLocale`, and `installer` YAML templates for `x86_64-pc-windows-msvc` release ZIPs with portable `localtop.exe` command alias.
-
-## 12. High-contrast / colorblind TUI theme
-- **Scope:** `crates/localtop-cli/src/tui.rs`, `cli.rs`
-- **Goal:** Add `--theme high-contrast` using colorblind-safe palettes and explicit text badges (`[EXPOSED]`, `[ORPHAN]`, `[PROTECTED]`) verified with `TestBackend`.
+- **Goal:** Validate and finalize the portable ZIP WinGet manifest templates for submission to `microsoft/winget-pkgs`.
