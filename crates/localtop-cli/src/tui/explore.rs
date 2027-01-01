@@ -117,8 +117,8 @@ impl AppState {
                 self.port_index = self.port_index.saturating_sub(1)
             }
             KeyCode::Down | KeyCode::Char('j') if self.ports_focus => {
-                self.port_index =
-                    (self.port_index + 1).min(self.snapshot.ports.len().saturating_sub(1))
+                let len = self.visible_ports().0.len();
+                self.port_index = (self.port_index + 1).min(len.saturating_sub(1))
             }
             KeyCode::Enter | KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
                 if self.ports_focus || self.sort != Sort::Tree || !self.filter.is_empty() => {}
@@ -157,7 +157,7 @@ impl AppState {
 
     fn inspection_pid(&self) -> Option<u32> {
         if self.ports_focus {
-            self.snapshot.ports.get(self.port_index).map(|p| p.pid)
+            self.visible_ports().0.get(self.port_index).map(|p| p.pid)
         } else {
             self.selected_node().map(|n| n.pid)
         }

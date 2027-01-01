@@ -2,6 +2,26 @@
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2027-01-01
+
+### Added
+
+- **Live VRAM gauge & history sparklines:** The `GPU & Ollama` panel now renders a semaphore-colored VRAM `Gauge` (`< 70%` green, `70–85%` yellow, `> 85%` red; honest `—` with no `0%` gauge when unavailable) plus 60-sample `VRAM` and `AI RAM` history `Sparkline` charts using Windows `conhost`/Consolas-safe block elements (` `, `▄`, `█`).
+- **AI/Dev port priority (`p` toggle):** `Listening Ports` now puts AI, MCP, inference and dev listeners first and folds unrelated background sockets into a `+N other (M exp) · p:show all` notice so exposed counts remain visible.
+- **Per-process VRAM badges in the tree:** GPU runners (`>= 16 MiB` dedicated VRAM, e.g., `llama-server.exe`) display their VRAM right next to RSS in `Tree` sort.
+- **KPI severity borders & full-width footer:** KPI cards highlight warning/critical states subtly on their borders, and the bottom keybind bar fills the full terminal width (now including `p:Ports`).
+- **Linux cgroup container runtime parser (#7):** Pure cross-platform `parse_cgroup_runtime` supporting Docker, Podman and Kubernetes with strict 64-hex container ID validation and slice matching (contributed by `@Fr0styBox`).
+- **Windows packaging templates:** Added `packaging/scoop/localtop.json` and `packaging/winget/` portable ZIP manifest templates.
+
+### Fixed
+
+- Prioritized wrapped alerts and Ollama model rows (including `STUCK-VRAM`) above gauges/sparklines so nothing clips in compact `80x24` terminals.
+
+### Changed
+
+- Reorganized `README.md` with updated `v0.3.1` demo GIF, live Windows 11 RTX 5060 screenshot, and install commands up top.
+- Synced `CONTRIBUTING.md` (`schema v2`, `< 2 MiB`, console-safe glyph rules) and `docs/GOOD-FIRST-ISSUES.md` with open GitHub issues.
+
 ## [0.3.0] - 2027-01-01
 
 ### Added
@@ -44,6 +64,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Ollama model monitoring and Windows WDDM shared memory warnings.
 - Mock sessions, JSON snapshots and opt-in orphan cleanup with a dry run by default.
 
-[Unreleased]: https://github.com/jaimecab/localtop/compare/v0.2.0...main
-[0.2.0]: https://github.com/jaimecab/localtop/releases/tag/v0.2.0
+[Unreleased]: https://github.com/jaimecab/localtop/compare/v0.3.1...main
+[0.3.1]: https://github.com/jaimecab/localtop/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/jaimecab/localtop/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/jaimecab/localtop/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jaimecab/localtop/releases/tag/v0.1.0
