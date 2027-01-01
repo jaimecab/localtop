@@ -57,6 +57,22 @@ fn annotate_server(nodes: &mut [CollapsedNode], pid: u32, count: usize) {
     }
 }
 
+/// Read-only status path. No inference probes, deliberate delay or cleanup handles.
+pub fn status_kpis() -> KpiSummary {
+    let first = process::collect_processes();
+    let second = process::collect_processes();
+    let ports = net::ports_for_snapshot(&second);
+    let mut s = classify::build_snapshot(
+        &first,
+        &second,
+        &ports,
+        &GpuSnapshot::default(),
+        &ReapConfig::default(),
+    );
+    detached::refine(&mut s);
+    s.kpis
+}
+
 /// Return a deterministic mock snapshot for CI, demos, and non-GPU environments.
 pub fn collect_mock_snapshot() -> Snapshot {
     mock::build_mock_snapshot()

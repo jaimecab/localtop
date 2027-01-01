@@ -11,6 +11,15 @@ enum Evidence {
 
 #[cfg(any(test, target_os = "linux"))]
 fn scan(root: &std::path::Path, pid: u32, start: u64) -> Evidence {
+    scan_with(root, pid, start, || {})
+}
+#[cfg(any(test, target_os = "linux"))]
+fn scan_with(
+    root: &std::path::Path,
+    pid: u32,
+    start: u64,
+    after_enumeration: impl FnOnce(),
+) -> Evidence {
     let dir = root.join(pid.to_string());
     let same = || {
         std::fs::read_to_string(dir.join("stat"))
@@ -25,7 +34,7 @@ fn scan(root: &std::path::Path, pid: u32, start: u64) -> Evidence {
         return Evidence::Unknown;
     };
     let mut channel = false;
-    let mut seen = false;
+    let mut observed = Vec::new();
     for (count, entry) in fds.enumerate() {
         let Ok(fd) = entry else {
             return Evidence::Unknown;
@@ -39,7 +48,7 @@ fn scan(root: &std::path::Path, pid: u32, start: u64) -> Evidence {
         let Some(target) = link.to_str() else {
             return Evidence::Unknown;
         };
-        seen = true;
+        observed.push((fd.path(), link.clone()));
         if target.starts_with("socket:") || target.starts_with("pipe:") {
             if target
                 .split_once(":[")
@@ -56,7 +65,13 @@ fn scan(root: &std::path::Path, pid: u32, start: u64) -> Evidence {
             return Evidence::Unknown;
         }
     }
-    if !same() || !seen {
+    after_enumeration();
+    if observed.is_empty()
+        || observed
+            .iter()
+            .any(|(path, link)| std::fs::read_link(path).as_ref().ok() != Some(link))
+        || !same()
+    {
         Evidence::Unknown
     } else if channel {
         Evidence::Channel
@@ -144,4 +159,44 @@ mod tests {
             Evidence::Unknown
         );
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn fd_races_and_corruption_block_cleanup() {
+    use std::{fs, os::unix::fs::symlink};
+    let root = std::env::temp_dir().join(format!(
+        "localtop-fd-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let dir = root.join("42");
+    let stat = dir.join("stat");
+    let fd = dir.join("fd/3");
+    fs::create_dir_all(dir.join("fd")).unwrap();
+    let write =
+        |start| fs::write(&stat, format!("42 (worker) S {}{start}", "0 ".repeat(18))).unwrap();
+    write(900);
+    symlink("pipe:[bad]", &fd).unwrap();
+    assert_eq!(scan(&root, 42, 900), Evidence::Unknown);
+    fs::remove_file(&fd).unwrap();
+    symlink("socket:[123]", &fd).unwrap();
+    assert_eq!(scan(&root, 42, 900), Evidence::Channel);
+    assert_eq!(
+        scan_with(&root, 42, 900, || fs::remove_file(&fd).unwrap()),
+        Evidence::Unknown
+    );
+    symlink("/dev/null", &fd).unwrap();
+    assert_eq!(scan(&root, 42, 900), Evidence::None);
+    assert_eq!(scan_with(&root, 42, 900, || write(901)), Evidence::Unknown);
+    write(900);
+    assert_eq!(
+        scan_with(&root, 42, 900, || fs::remove_file(&stat).unwrap()),
+        Evidence::Unknown
+    );
+    fs::remove_dir_all(root).unwrap();
 }

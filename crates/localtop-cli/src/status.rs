@@ -8,24 +8,14 @@ fn live() -> Option<KpiSummary> {
     let end = Instant::now() + Duration::from_millis(90);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let first = localtop_core::process::collect_processes();
-        let second = localtop_core::process::collect_processes();
-        let ports = localtop_core::net::ports_for_snapshot(&second);
-        let k = localtop_core::classify::build_snapshot(
-            &first,
-            &second,
-            &ports,
-            &GpuSnapshot::default(),
-            &ReapConfig::default(),
-        )
-        .kpis;
+        let k = localtop_core::status_kpis();
         let _ = tx.send(k);
     });
     let (gt, gr) = mpsc::channel::<GpuSnapshot>();
     std::thread::spawn(move || {
         let gpu = GpuSnapshot {
             #[cfg(any(windows, target_os = "linux"))]
-            devices: localtop_core::gpu::nvml::collect_nvml(false).devices,
+            devices: localtop_core::gpu::status_devices(),
             ..Default::default()
         };
         let _ = gt.send(gpu);
@@ -59,8 +49,8 @@ pub fn render(mock: bool, json: bool, tmux: bool) -> String {
                 _ => "—".to_string(),
             };
             format!(
-                "localtop {}a/{}o | {vram} VRAM | {} exp",
-                k.active_mcp_count, k.orphan_mcp_count, k.exposed_ports_count
+                "localtop {}a/{}o/{}d | {vram} VRAM | {} exp",
+                k.active_mcp_count, k.orphan_mcp_count, k.detached_mcp_count, k.exposed_ports_count
             )
         }
         None => "localtop unavailable".into(),
@@ -68,6 +58,7 @@ pub fn render(mock: bool, json: bool, tmux: bool) -> String {
     if json {
         serde_json::json!({"text": text,"class":if result.is_some() {"localtop"}else{"unavailable"},
             "active":result.as_ref().map(|k|k.active_mcp_count),
+            "detached":result.as_ref().map(|k|k.detached_mcp_count),
             "orphans":result.as_ref().map(|k|k.orphan_mcp_count),
             "exposed":result.as_ref().map(|k|k.exposed_ports_count),
             "vram_used_bytes":result.as_ref().and_then(|k|k.vram_used_bytes),
@@ -86,9 +77,11 @@ mod tests {
     #[test]
     fn compact_formats() {
         let short = render(true, false, false);
-        assert_eq!(short, "localtop 4a/14o | 7.2/8.0G VRAM | 1 exp");
+        assert_eq!(short, "localtop 4a/14o/0d | 7.2/8.0G VRAM | 1 exp");
         let value: serde_json::Value = serde_json::from_str(&render(true, true, false)).unwrap();
         assert_eq!(value["text"], short);
+        assert!(!short.chars().any(char::is_control));
+        assert_eq!(value["detached"], 0);
         assert_eq!(value["orphans"], 14);
         assert!(render(true, false, true).ends_with("#[default]"));
     }

@@ -200,7 +200,7 @@ pub fn collect_processes() -> Vec<crate::model::RawProcess> {
         let start_time_secs = btime.saturating_add(stat.starttime_ticks / ticks_per_sec);
         let age_secs = now_secs.saturating_sub(start_time_secs);
 
-        let name = stat.comm;
+        let name = super::printable(&stat.comm);
         let name_lower = name.to_ascii_lowercase();
         let is_wsl_vmmem = matches!(name_lower.as_str(), "vmmem" | "vmmemwsl");
 

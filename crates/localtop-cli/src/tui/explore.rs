@@ -141,13 +141,6 @@ impl AppState {
                 self.status_message = Some("Protected process · press i to inspect".into());
             }
             KeyCode::Char('x')
-                if self
-                    .selected_node()
-                    .is_some_and(|n| n.state == ProcessState::Detached) =>
-            {
-                self.status_message = Some("DETACHED protected · inspect with i".into());
-            }
-            KeyCode::Char('x')
                 if self.ports_focus || !self.filter.is_empty() || self.sort != Sort::Tree =>
             {
                 self.status_message =

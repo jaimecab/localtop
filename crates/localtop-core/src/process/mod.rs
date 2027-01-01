@@ -138,6 +138,10 @@ pub(crate) fn extract_env_markers_from_keys<'a>(
     found
 }
 
+pub(crate) fn printable(s: &str) -> String {
+    s.chars().filter(|ch|!ch.is_control() && !matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{200e}'|'\u{200f}')).collect()
+}
+
 /// Sanitize a command line for display and JSON export:
 /// - Redacts user home directories (`C:\Users\<name>`, `/home/<name>`, `/Users/<name>`) to `~`
 /// - Redacts inline secret-like key/value pairs (`API_KEY=`, `TOKEN=`, `SECRET=`, `PASSWORD=`)
@@ -146,7 +150,7 @@ pub fn sanitize_cmdline_preview(cmdline: &str) -> String {
     const MAX_CHARS: usize = 140;
 
     let collapsed: String = cmdline.split_whitespace().collect::<Vec<_>>().join(" ");
-    let home_redacted = redact_home_paths(&collapsed);
+    let home_redacted = redact_home_paths(&printable(&collapsed));
     let secret_redacted = redact_inline_secrets(&home_redacted);
 
     let char_count = secret_redacted.chars().count();

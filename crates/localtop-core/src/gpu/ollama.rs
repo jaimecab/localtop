@@ -54,15 +54,12 @@ pub fn collect_ollama_at(url: &str, processes: &[RawProcess]) -> (bool, Vec<Olla
         _ => return (false, Vec::new()),
     };
 
-    let body = match response.into_string() {
-        Ok(b) => b,
-        Err(_) => return (false, Vec::new()),
-    };
-
-    let parsed: OllamaPsResponse = match serde_json::from_str(&body) {
-        Ok(p) => p,
-        Err(_) => return (false, Vec::new()),
-    };
+    use std::io::Read;
+    let parsed: OllamaPsResponse =
+        match serde_json::from_reader(response.into_reader().take(524288)) {
+            Ok(p) => p,
+            Err(_) => return (false, Vec::new()),
+        };
 
     let now_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -101,13 +98,13 @@ pub fn collect_ollama_at(url: &str, processes: &[RawProcess]) -> (bool, Vec<Olla
 
             OllamaModelInfo {
                 context_length: m.context_length,
-                name: m.name,
+                name: crate::process::sanitize_cmdline_preview(&m.name),
                 size_bytes: m.size,
                 size_vram_bytes: m.size_vram,
                 size_cpu_bytes,
                 gpu_pct,
-                expires_at: m.expires_at,
-                status: m.status,
+                expires_at: m.expires_at.map(|v| crate::process::printable(&v)),
+                status: m.status.map(|v| crate::process::printable(&v)),
                 stuck_vram,
                 runner_pid,
             }
@@ -181,7 +178,7 @@ fn correlate_runner_pid(
 /// Supports `YYYY-MM-DDTHH:MM:SS`, optional fractional seconds, and `Z` / `±HH:MM` offset.
 pub fn parse_iso8601_to_unix_secs(input: &str) -> Option<i64> {
     let s = input.trim();
-    if s.len() < 19 {
+    if !s.is_ascii() || s.len() < 19 {
         return None;
     }
     let bytes = s.as_bytes();

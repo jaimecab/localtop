@@ -6,6 +6,23 @@ pub mod windows_pdh;
 
 use crate::model::{GpuSnapshot, RawProcess};
 
+#[cfg(any(windows, target_os = "linux"))]
+pub fn status_devices() -> Vec<crate::GpuDeviceInfo> {
+    let devices = nvml::collect_nvml(false).devices;
+    #[cfg(target_os = "linux")]
+    let devices = {
+        let mut extra = linux_drm::collect_at(
+            std::path::Path::new("/sys/class/drm"),
+            None,
+            !devices.is_empty(),
+        )
+        .0;
+        extra.extend(devices);
+        extra
+    };
+    devices
+}
+
 /// Collect GPU device metrics, per-process VRAM usage, and Ollama runner status.
 pub fn collect_gpu(processes: &[RawProcess], wddm_spill_threshold_bytes: u64) -> GpuSnapshot {
     #[cfg(target_os = "windows")]

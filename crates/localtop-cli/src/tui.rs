@@ -1054,7 +1054,7 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
             if let Some(note) = &dev.honesty_note {
                 lines.push(Line::from(Span::styled(
                     if note.contains("PDH") {
-                        "  PDH may overcount shared surfaces".into()
+                        "  NVML incl. reserve · PDH per PID".into()
                     } else {
                         format!("  {note}")
                     },
@@ -1449,7 +1449,7 @@ fn render_confirm_reap_modal(f: &mut Frame, area: Rect, app: &AppState) {
 }
 
 fn render_help_modal(f: &mut Frame, area: Rect) {
-    let popup = centered_rect(area, 82, 74);
+    let popup = centered_rect(area, 96, 93);
     f.render_widget(Clear, popup);
 
     let lines = vec![
@@ -1474,6 +1474,7 @@ fn render_help_modal(f: &mut Frame, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from("  ↑/↓ or j/k : move selection     Enter/Space/←/→ : fold/unfold root"),
+        Line::from("  b save baseline in RAM   v compare changes   B clear baseline"),
         Line::from("  Tab : focus   i : inspect   / : filter   Esc : clear   s : sort"),
         Line::from("  d : dry-run proof modal         x : kill selected tree (confirm)"),
         Line::from("  X : reap verified ORPHANS       r : refresh   ? : help   q : quit"),

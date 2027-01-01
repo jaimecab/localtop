@@ -961,3 +961,42 @@ fn inference_server_owns_only_its_own_listeners() {
     assert!(s.trees[0].protection.is_some());
     assert_eq!(s.trees.len(), 1);
 }
+
+#[test]
+fn cyclic_wrapper_chain_is_never_actionable() {
+    let ps = [
+        make_proc(100, 101, "mcp-server-test", None, 50, 400),
+        make_proc(101, 100, "node", None, 50, 400),
+    ];
+    let cfg = ReapConfig::default();
+    let s = build_snapshot(&ps, &ps, &[], &GpuSnapshot::default(), &cfg);
+    assert!(plan_reap(&s, &cfg).candidates.is_empty());
+    assert!(s.protected.iter().any(|p| p.pid == 100));
+}
+#[test]
+fn unicode_preview_without_controls_or_credentials() {
+    let text = sanitize_cmdline_preview("工具 /home/秘密/x --to\u{202e}ken=LEAK \x1b[31m🦀\n");
+    assert!(text.contains("工具") && text.contains("🦀"));
+    assert!(
+        !text.contains("LEAK")
+            && !text.contains("秘密")
+            && !text.contains('\u{202e}')
+            && !text.chars().any(char::is_control)
+    );
+    assert!(
+        localtop_core::gpu::ollama::parse_iso8601_to_unix_secs("2025-01-02T03:04:5🦀").is_none()
+    );
+}
+#[test]
+fn schema_two_roundtrip() {
+    let s = localtop_core::collect_mock_snapshot();
+    let v = serde_json::to_value(&s).unwrap();
+    assert_eq!(v["schema_version"], 2);
+    assert_eq!(v["kpis"]["detached_mcp_count"], 0);
+    assert!(v["gpu"]["ollama_models"][0]["context_length"].is_number());
+    assert!(v.get("details").is_none());
+    assert_eq!(
+        serde_json::from_value::<localtop_core::Snapshot>(v).unwrap(),
+        s
+    );
+}

@@ -4,6 +4,20 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### 0.3.0
+
+- Press `b` to capture a baseline, `v` to compare processes, ports, RSS and VRAM, and `B` to clear it. No sample is persisted.
+- DETACHED workers are protected from TUI cleanup and default reap. Preview with `localtop reap --include-detached`. Execution requires `--yes`. Incomplete Linux descriptor scans remain blocked. Identity, age and live ancestor checks still apply.
+- Detect llama.cpp, vLLM, mlx_lm.server and KoboldCpp. Loopback probes have a 65 ms timeout and reject redirects. Ollama runner attribution no longer falls back to arbitrary process order.
+- Show AMD sysfs telemetry alongside NVML, deduplicate DRM clients by PCI device and client ID, and report Apple Silicon system RAM and swap. RAM occupancy is a pressure clue, not the macOS pressure gauge or per-process VRAM. Shared WDDM allocations indicate possible pressure only.
+- Stop scanning process environments. Hide launch arguments in previews. Status adds a detached count (`d` in text and `detached` in status JSON).
+
+#### Snapshot JSON schema 2 (previously 1 in 0.2.0)
+
+- Add `inference[]` with `backend`, `pid`, `ports`, nullable `responding_port` and nullable `model_count`. Add nullable `system_memory` with `total_bytes`, `available_bytes`, `swap_used_bytes` and `swap_total_bytes`.
+- Add `kpis.detached_mcp_count`. Detached roots move from `orphans` to `trees` and are excluded from reclaimable bytes. Node state and port owner state accept `detached`, protection kind accepts `detached`, and role accepts `inference_server`.
+- Add nullable `gpu.ollama_models[].context_length` and `gpu.per_process[].source`. Device backends include `amd-sysfs` and `drm-sysfs`. Aggregate VRAM fields are null if any device lacks that metric. Legacy WDDM field names remain for compatibility.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added

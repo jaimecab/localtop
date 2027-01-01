@@ -99,7 +99,7 @@ pub fn role_label(role: NodeRole) -> &'static str {
 pub fn reason_label(reason: &ProtectionReason) -> String {
     match reason {
         ProtectionReason::Detached => {
-            "DETACHED: protected by default. Preview with localtop reap --include-detached".into()
+            "DETACHED: protected by default. Preview with localtop reap --include-detached. Requires --yes to apply".into()
         }
         ProtectionReason::LiveAncestor => "live ancestor".to_string(),
         ProtectionReason::ImmutableExclusion(rule) => format!("excluded: {rule}"),
@@ -233,8 +233,8 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
     );
     let _ = writeln!(
         out,
-        "| MCP Active / Duplicate / Orphans | {} / {} / {} |",
-        k.active_mcp_count, k.duplicate_mcp_count, k.orphan_mcp_count
+        "| MCP Active / Duplicate / Orphans / Detached | {} / {} / {} / {} |",
+        k.active_mcp_count, k.duplicate_mcp_count, k.orphan_mcp_count, k.detached_mcp_count
     );
     let _ = writeln!(
         out,
@@ -381,7 +381,7 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
         .filter(|p| p.wddm_spill)
         .collect();
     if !spill_procs.is_empty() {
-        out.push_str("WDDM Spill Processes:\n");
+        out.push_str("WDDM shared GPU memory (possible VRAM pressure):\n");
         for proc_gpu in spill_procs {
             let _ = writeln!(
                 out,
@@ -399,8 +399,10 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
     } else if snapshot.gpu.ollama_models.is_empty() {
         out.push_str("Ollama: reachable, no models loaded.\n\n");
     } else {
-        out.push_str("| Model | Size | VRAM | CPU | GPU % | Runner PID | Status | Alert |\n");
-        out.push_str("| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |\n");
+        out.push_str(
+            "| Model | Size | VRAM | CPU | GPU % | Context | Runner PID | Status | Alert |\n",
+        );
+        out.push_str("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |\n");
         for model in &snapshot.gpu.ollama_models {
             let pid = model
                 .runner_pid
@@ -409,12 +411,15 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
             let alert = if model.stuck_vram { "STUCK-VRAM" } else { "ok" };
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {:.0}% | {} | {} | {} |",
+                "| {} | {} | {} | {} | {:.0}% | {} | {} | {} | {} |",
                 escape_md(&model.name),
                 fmt_bytes(model.size_bytes),
                 fmt_bytes(model.size_vram_bytes),
                 fmt_bytes(model.size_cpu_bytes),
                 model.gpu_pct,
+                model
+                    .context_length
+                    .map_or_else(|| "—".into(), |n| n.to_string()),
                 pid,
                 escape_md(status),
                 alert,

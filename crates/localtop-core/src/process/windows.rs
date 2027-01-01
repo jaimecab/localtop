@@ -257,7 +257,7 @@ pub fn collect_processes() -> Vec<RawProcess> {
     loop {
         let pid = entry.th32ProcessID;
         let ppid = entry.th32ParentProcessID;
-        let name = utf16_slice_to_string(&entry.szExeFile);
+        let name = super::printable(&utf16_slice_to_string(&entry.szExeFile));
 
         if pid != 0 {
             let name_lower = name.to_ascii_lowercase();

@@ -485,7 +485,11 @@ fn walk_ancestors(
             if live_protected_pid.is_none() {
                 live_protected_pid = Some(parent.pid);
             }
-        } else if is_protected_host_ancestor(&parent.name) && live_protected_pid.is_none() {
+        } else if (parent.vm_read_denied
+            || parent.creation_time_raw == 0
+            || is_protected_host_ancestor(&parent.name))
+            && live_protected_pid.is_none()
+        {
             live_protected_pid = Some(parent.pid);
         }
 

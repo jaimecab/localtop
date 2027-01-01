@@ -21,7 +21,7 @@ pub fn collect_processes() -> Vec<RawProcess> {
     for (pid, proc_info) in sys.processes() {
         let pid_u32 = pid.as_u32();
         let ppid = proc_info.parent().map(|p| p.as_u32()).unwrap_or(0);
-        let name = proc_info.name().to_string_lossy().into_owned();
+        let name = super::printable(&proc_info.name().to_string_lossy());
         let exe_path = proc_info.exe().map(|p| p.to_string_lossy().into_owned());
         let cmd_parts: Vec<String> = proc_info
             .cmd()
