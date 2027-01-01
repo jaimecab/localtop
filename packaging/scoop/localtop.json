@@ -1,12 +1,12 @@
 {
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Cross-platform Rust terminal monitor for coding agents, MCP process trees, listening ports and GPU memory",
   "homepage": "https://github.com/jaimecab/localtop",
   "license": "MIT|Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/jaimecab/localtop/releases/download/v0.3.0/localtop-v0.3.0-x86_64-pc-windows-msvc.zip",
-      "hash": "18802136477fc1bec2e259ca33a63839fddb229f7e23743a61d26222201b0b04"
+      "url": "https://github.com/jaimecab/localtop/releases/download/v0.3.1/localtop-v0.3.1-x86_64-pc-windows-msvc.zip",
+      "hash": "5c6c2f455054d5b7fab4fc0f4494af1f90c3ed14ea5a30c5cfb5f4bf7ff568f8"
     }
   },
   "bin": "localtop.exe",

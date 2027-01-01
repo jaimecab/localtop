@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 PackageIdentifier: jaimecab.localtop
-PackageVersion: 0.3.0
+PackageVersion: 0.3.1
 Platform:
   - Windows.Desktop
 MinimumOSVersion: 10.0.17763.0
@@ -13,7 +13,7 @@ Commands:
   - localtop
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/jaimecab/localtop/releases/download/v0.3.0/localtop-v0.3.0-x86_64-pc-windows-msvc.zip
-    InstallerSha256: 18802136477FC1BEC2E259CA33A63839FDDB229F7E23743A61D26222201B0B04
+    InstallerUrl: https://github.com/jaimecab/localtop/releases/download/v0.3.1/localtop-v0.3.1-x86_64-pc-windows-msvc.zip
+    InstallerSha256: 5C6C2F455054D5B7FAB4FC0F4494AF1F90C3ED14EA5A30C5CFB5F4BF7FF568F8
 ManifestType: installer
 ManifestVersion: 1.6.0
