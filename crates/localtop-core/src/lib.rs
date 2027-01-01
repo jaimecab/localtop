@@ -28,6 +28,10 @@ pub fn collect_with_options(config: &ReapConfig, probe_lm: bool) -> Snapshot {
     let ports = net::ports_for_snapshot(&second);
     let gpu = gpu::collect_gpu(&second, config.wddm_spill_threshold_bytes);
     let mut snapshot = classify::build_snapshot(&first, &second, &ports, &gpu, config);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        snapshot.system_memory = gpu::macos::memory();
+    }
     detached::refine(&mut snapshot);
     inference::probe(&mut snapshot.inference, &ports);
     if let Some(pid) = probe_lm

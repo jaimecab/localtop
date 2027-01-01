@@ -1343,23 +1343,16 @@ pub fn build_snapshot(
     kpis.local_ports_count = enriched_ports.iter().filter(|p| !p.exposed).count();
     kpis.exposed_ports_count = enriched_ports.iter().filter(|p| p.exposed).count();
 
-    let mut total_vram = 0u64;
-    let mut used_vram = 0u64;
-    let mut any_total = false;
-    let mut any_used = false;
-    for dev in &gpu.devices {
-        if let Some(t) = dev.total_vram_bytes {
-            any_total = true;
-            total_vram = total_vram.saturating_add(t);
-        }
-        if let Some(u) = dev.used_vram_bytes {
-            any_used = true;
-            used_vram = used_vram.saturating_add(u);
-        }
+    if !gpu.devices.is_empty() {
+        kpis.vram_total_bytes = gpu
+            .devices
+            .iter()
+            .try_fold(0u64, |sum, d| sum.checked_add(d.total_vram_bytes?));
+        kpis.vram_used_bytes = gpu
+            .devices
+            .iter()
+            .try_fold(0u64, |sum, d| sum.checked_add(d.used_vram_bytes?));
     }
-    kpis.vram_total_bytes = if any_total { Some(total_vram) } else { None };
-    kpis.vram_used_bytes = if any_used { Some(used_vram) } else { None };
-
     kpis.wddm_spill_bytes = gpu
         .per_process
         .iter()
@@ -1431,6 +1424,7 @@ pub fn build_snapshot(
 
     let mut snapshot = Snapshot {
         inference: crate::inference::list(second, ports),
+        system_memory: None,
         details: Default::default(),
         schema_version: SCHEMA_VERSION,
         timestamp_utc: process::utc_now_iso8601(),

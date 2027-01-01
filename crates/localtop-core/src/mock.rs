@@ -781,12 +781,14 @@ pub fn build_mock_snapshot() -> Snapshot {
 
     let gpu_per_process = vec![
         GpuProcessUsage {
+            source: "mock".into(),
             pid: 19204,
             dedicated_bytes: Some(5_912 * MIB),
             shared_bytes: Some(1_434 * MIB),
             wddm_spill: true,
         },
         GpuProcessUsage {
+            source: "mock".into(),
             pid: 19480,
             dedicated_bytes: Some(1_420 * MIB),
             shared_bytes: Some(64 * MIB),
@@ -896,6 +898,7 @@ pub fn build_mock_snapshot() -> Snapshot {
 
     Snapshot {
         inference: vec![],
+        system_memory: None,
         details: Default::default(),
         schema_version: SCHEMA_VERSION,
         timestamp_utc: "2026-12-30T12:00:00Z".to_string(),

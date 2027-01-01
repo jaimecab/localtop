@@ -583,6 +583,7 @@ fn gpu_wddm_spill_ollama_stuck_and_wsl_kpis_populate_accurately() {
             honesty_note: None,
         }],
         per_process: vec![GpuProcessUsage {
+            source: "mock".into(),
             pid: 900,
             dedicated_bytes: Some(6_500_000_000),
             shared_bytes: Some(1_400_000_000),

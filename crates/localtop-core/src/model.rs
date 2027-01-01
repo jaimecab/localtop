@@ -134,6 +134,7 @@ pub struct GpuDeviceInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuProcessUsage {
+    pub source: String,
     pub pid: u32,
     pub dedicated_bytes: Option<u64>,
     pub shared_bytes: Option<u64>,
@@ -185,6 +186,7 @@ pub struct KpiSummary {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    pub system_memory: Option<crate::gpu::macos::SystemMemory>,
     pub inference: Vec<crate::inference::Server>,
     #[serde(skip)]
     pub details: std::collections::HashMap<u32, crate::inspect::ProcessDetail>,

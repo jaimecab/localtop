@@ -334,6 +334,9 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
         out.push('\n');
     }
 
+    if let Some(mem) = &snapshot.system_memory {
+        let _ = writeln!(out, "- {}", mem.summary());
+    }
     for s in &snapshot.inference {
         let _ = writeln!(out, "- {}", s.summary());
     }
@@ -593,6 +596,7 @@ mod tests {
     fn render_once_table_shows_em_dash_for_unknown_vram() {
         let snap = Snapshot {
             inference: vec![],
+            system_memory: None,
             details: Default::default(),
             schema_version: SCHEMA_VERSION,
             timestamp_utc: "2026-12-30T12:00:00Z".to_string(),

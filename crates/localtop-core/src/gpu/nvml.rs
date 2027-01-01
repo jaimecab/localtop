@@ -103,6 +103,7 @@ mod impl_nvml {
         let per_process = by_pid
             .into_iter()
             .map(|(pid, dedicated_bytes)| GpuProcessUsage {
+                source: "nvml".into(),
                 pid,
                 dedicated_bytes,
                 shared_bytes: None,

@@ -61,8 +61,12 @@ fn parse_size_token(raw_val: &str) -> Option<u64> {
     Some(value.saturating_mul(multiplier))
 }
 
-#[cfg(target_os = "linux")]
-pub fn collect_drm_fallback() -> (
+#[cfg(any(test, target_os = "linux"))]
+pub(super) fn collect_at(
+    sys: &std::path::Path,
+    proc_root: Option<&std::path::Path>,
+    amd_only: bool,
+) -> (
     Vec<crate::model::GpuDeviceInfo>,
     Vec<crate::model::GpuProcessUsage>,
 ) {
@@ -87,7 +91,7 @@ pub fn collect_drm_fallback() -> (
     }
 
     let mut devices = Vec::new();
-    if let Ok(entries) = fs::read_dir("/sys/class/drm") {
+    if let Ok(entries) = fs::read_dir(sys) {
         let mut cards: Vec<_> = entries
             .flatten()
             .filter_map(|e| {
@@ -111,7 +115,9 @@ pub fn collect_drm_fallback() -> (
             }
             let total_vram = read_u64_file(&dev_dir.join("mem_info_vram_total"));
             let used_vram = read_u64_file(&dev_dir.join("mem_info_vram_used"));
-            let util_pct = read_u64_file(&dev_dir.join("gpu_busy_percent")).map(|v| v as u32);
+            let util_pct = read_u64_file(&dev_dir.join("gpu_busy_percent"))
+                .filter(|v| *v <= 100)
+                .map(|v| v as u32);
             let temp_c = read_hwmon_temp_c(&dev_dir.join("hwmon"));
 
             // Skip cards without any VRAM or utilization telemetry.
@@ -123,6 +129,10 @@ pub fn collect_drm_fallback() -> (
             let vendor = fs::read_to_string(dev_dir.join("vendor"))
                 .ok()
                 .map(|s| s.trim().to_ascii_lowercase());
+            let amd = vendor.as_deref() == Some("0x1002");
+            if amd_only && !amd {
+                continue;
+            }
             let product = fs::read_to_string(dev_dir.join("product_name"))
                 .ok()
                 .map(|s| s.trim().to_string())
@@ -137,7 +147,7 @@ pub fn collect_drm_fallback() -> (
 
             devices.push(GpuDeviceInfo {
                 name,
-                backend: "linux-drm".to_string(),
+                backend: if amd { "amd-sysfs" } else { "drm-sysfs" }.into(),
                 total_vram_bytes: total_vram,
                 used_vram_bytes: used_vram,
                 utilization_pct: util_pct,
@@ -148,7 +158,10 @@ pub fn collect_drm_fallback() -> (
     }
 
     let mut per_pid: BTreeMap<u32, u64> = BTreeMap::new();
-    if let Ok(proc_entries) = fs::read_dir("/proc") {
+    let Some(root) = proc_root.filter(|_| !amd_only || !devices.is_empty()) else {
+        return (devices, vec![]);
+    };
+    if let Ok(proc_entries) = fs::read_dir(root) {
         for entry in proc_entries.flatten() {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
@@ -167,6 +180,14 @@ pub fn collect_drm_fallback() -> (
                 let Ok(content) = fs::read_to_string(fd.path()) else {
                     continue;
                 };
+                let field = |key: &str| {
+                    content
+                        .lines()
+                        .find_map(|l| l.strip_prefix(key).map(str::trim))
+                };
+                if amd_only && field("drm-driver:") != Some("amdgpu") {
+                    continue;
+                }
                 let Some(bytes) = parse_fdinfo_vram_bytes(&content) else {
                     continue;
                 };
@@ -174,7 +195,12 @@ pub fn collect_drm_fallback() -> (
                     l.strip_prefix("drm-client-id:")
                         .map(|v| v.trim().to_string())
                 }) {
-                    let cur = by_client.entry(client_id).or_insert(0);
+                    let cur = by_client
+                        .entry(format!(
+                            "{}:{client_id}",
+                            field("drm-pdev:").unwrap_or_default()
+                        ))
+                        .or_insert(0);
                     *cur = (*cur).max(bytes);
                 } else {
                     anon_total = anon_total.saturating_add(bytes);
@@ -194,6 +220,7 @@ pub fn collect_drm_fallback() -> (
     let per_process = per_pid
         .into_iter()
         .map(|(pid, bytes)| GpuProcessUsage {
+            source: "drm-fdinfo".into(),
             pid,
             dedicated_bytes: Some(bytes),
             shared_bytes: None,
@@ -202,4 +229,43 @@ pub fn collect_drm_fallback() -> (
         .collect();
 
     (devices, per_process)
+}
+
+#[test]
+fn mixed_cards_and_duplicate_handles() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!(
+        "localtop-drm-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&dir).unwrap();
+    assert!(collect_at(&dir, None, false).0.is_empty());
+    for (i, vendor) in ["0x1002", "0x10de", "0x1002"].iter().enumerate() {
+        let card = dir.join(format!("card{i}/device"));
+        fs::create_dir_all(&card).unwrap();
+        for (key, value) in [
+            ("vendor", *vendor),
+            ("mem_info_vram_used", "1024"),
+            ("mem_info_vram_total", "4096"),
+            ("gpu_busy_percent", "42"),
+        ] {
+            fs::write(card.join(key), value).unwrap();
+        }
+    }
+    let fds = dir.join("42/fdinfo");
+    fs::create_dir_all(&fds).unwrap();
+    for (fd, pci) in ["01", "01", "02"].iter().enumerate() {
+        fs::write(fds.join(fd.to_string()),format!("drm-driver: amdgpu\ndrm-client-id: 7\ndrm-pdev: 0000:{pci}:00.0\ndrm-memory-vram: 2 KiB")).unwrap();
+    }
+    let (devices, pids) = collect_at(&dir, Some(&dir), true);
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0].backend, "amd-sysfs");
+    assert_eq!(devices[1].utilization_pct, Some(42));
+    assert_eq!(pids[0].dedicated_bytes, Some(4096));
+    assert_eq!(collect_at(&dir, None, false).0.len(), 3);
+    fs::remove_dir_all(dir).unwrap();
 }

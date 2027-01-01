@@ -1009,6 +1009,9 @@ fn render_gpu_pane(f: &mut Frame, area: Rect, app: &AppState) {
 
     let mut lines: Vec<Line> = Vec::new();
     let gpu = &app.snapshot.gpu;
+    if let Some(mem) = &app.snapshot.system_memory {
+        lines.push(Line::from(mem.summary()));
+    }
     for s in &app.snapshot.inference {
         lines.push(Line::styled(s.summary(), Style::default().fg(Color::Cyan)));
     }
@@ -1735,6 +1738,7 @@ mod tests {
                     ),
                 }],
                 per_process: vec![GpuProcessUsage {
+                    source: "mock".into(),
                     pid: 7700,
                     dedicated_bytes: Some(5 * 1024 * 1024 * 1024),
                     shared_bytes: Some(1433 * 1024 * 1024),
@@ -1774,6 +1778,7 @@ mod tests {
 
         Snapshot {
             inference: vec![],
+            system_memory: None,
             details: Default::default(),
             schema_version: SCHEMA_VERSION,
             timestamp_utc: "2026-12-30T12:00:00Z".to_string(),
