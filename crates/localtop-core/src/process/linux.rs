@@ -114,6 +114,127 @@ pub fn is_systemd_user(name: &str, cmdline: Option<&str>) -> bool {
     }
 }
 
+/// Container runtime identified from a `/proc/<pid>/cgroup` path.
+///
+/// Only the runtime name is exposed: raw cgroup paths and container IDs are
+/// never part of the return value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerRuntime {
+    Docker,
+    Podman,
+    Kubernetes,
+}
+
+impl ContainerRuntime {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContainerRuntime::Docker => "docker",
+            ContainerRuntime::Podman => "podman",
+            ContainerRuntime::Kubernetes => "kubernetes",
+        }
+    }
+}
+
+impl std::fmt::Display for ContainerRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Cgroup paths use full-length 64-character hex container IDs. Shorter hex
+/// strings (for example `docker-a.scope`) are systemd unit names, not containers.
+fn is_container_id(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_scoped_container_id(segment: &str, prefix: &str, suffix: &str) -> bool {
+    segment
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .map(is_container_id)
+        .unwrap_or(false)
+}
+
+fn runtime_candidates_in_path(path: &str) -> [bool; 3] {
+    let lower = path.to_ascii_lowercase();
+    let segments: Vec<&str> = lower
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let mut candidates = [false; 3];
+
+    for (index, segment) in segments.iter().enumerate() {
+        let is_kubepods_slice = *segment == "kubepods"
+            || *segment == "kubepods.slice"
+            || (segment.starts_with("kubepods-") && segment.ends_with(".slice"));
+        if is_kubepods_slice {
+            candidates[2] = true;
+        }
+        if is_scoped_container_id(segment, "docker-", ".scope") {
+            candidates[0] = true;
+        }
+        if is_scoped_container_id(segment, "libpod-", ".scope") {
+            candidates[1] = true;
+        }
+        if index > 0 && segments[index - 1] == "docker" && is_container_id(segment) {
+            candidates[0] = true;
+        }
+    }
+
+    candidates
+}
+
+/// Parse the contents of one `/proc/<pid>/cgroup` file and return a container
+/// runtime hint when the process clearly belongs to a Docker, Podman or
+/// Kubernetes cgroup.
+///
+/// Returns `None` for host processes, malformed input, and ambiguous input
+/// (for example a path with markers for more than one runtime, or lines that
+/// disagree). The result never includes a raw path or container ID.
+pub fn parse_cgroup_runtime(content: &str) -> Option<ContainerRuntime> {
+    let mut seen = [false; 3];
+    let mut saw_line = false;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        saw_line = true;
+
+        let mut fields = trimmed.splitn(3, ':');
+        let hierarchy = fields.next()?;
+        let controllers = fields.next()?;
+        let path = fields.next()?;
+
+        if hierarchy.is_empty() || hierarchy.parse::<u32>().is_err() {
+            return None;
+        }
+        if controllers.is_empty() && hierarchy != "0" {
+            return None;
+        }
+        if path.is_empty() || !path.starts_with('/') {
+            return None;
+        }
+
+        let candidates = runtime_candidates_in_path(path);
+        for (slot, candidate) in seen.iter_mut().zip(candidates) {
+            *slot |= candidate;
+        }
+    }
+
+    if !saw_line {
+        return None;
+    }
+
+    match seen {
+        [true, false, false] => Some(ContainerRuntime::Docker),
+        [false, true, false] => Some(ContainerRuntime::Podman),
+        [false, false, true] => Some(ContainerRuntime::Kubernetes),
+        _ => None,
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub fn collect_processes() -> Vec<crate::model::RawProcess> {
     use crate::model::RawProcess;
