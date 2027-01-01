@@ -719,6 +719,74 @@ fn register_node_ownership(
     }
 }
 
+// Ollama can spawn a stock llama-server. Only stable direct children of the
+// local API owner belong to this instance. Never infer by binary name alone.
+fn ollama_children(
+    first: &[RawProcess],
+    second: &[RawProcess],
+    ports: &[PortBinding],
+    gpu: &mut GpuSnapshot,
+) -> HashSet<u32> {
+    let mut managed = HashSet::new();
+    if !gpu.ollama_reachable {
+        return managed;
+    }
+    let owners = ports
+        .iter()
+        .filter(|b| {
+            b.port == 11434
+                && b.protocol == "tcp"
+                && matches!(b.local_addr.as_str(), "127.0.0.1" | "0.0.0.0")
+        })
+        .map(|b| b.pid)
+        .collect::<HashSet<_>>();
+    if owners.len() != 1 {
+        return managed;
+    }
+    let stable = |p: &RawProcess| {
+        !p.vm_read_denied
+            && p.creation_time_raw != 0
+            && first.iter().any(|old| {
+                old.pid == p.pid
+                    && old.ppid == p.ppid
+                    && old.name == p.name
+                    && old.creation_time_raw == p.creation_time_raw
+                    && !old.vm_read_denied
+            })
+    };
+    let Some(server) = second
+        .iter()
+        .find(|p| owners.contains(&p.pid) && normalize_exe_name(&p.name) == "ollama" && stable(p))
+    else {
+        return managed;
+    };
+    let children: Vec<_> = second
+        .iter()
+        .filter(|p| {
+            p.ppid == server.pid
+                && (is_ollama_runner(p)
+                    || crate::inference::backend(p) == Some(crate::inference::Backend::Llama))
+        })
+        .collect();
+    managed.extend(
+        children
+            .iter()
+            .filter(|child| child.creation_time_raw >= server.creation_time_raw && stable(child))
+            .map(|child| child.pid),
+    );
+    if let ([child], [model]) = (children.as_slice(), gpu.ollama_models.as_mut_slice()) {
+        if model.runner_pid.is_none()
+            && managed.contains(&child.pid)
+            && ports
+                .iter()
+                .any(|b| b.pid == child.pid && b.protocol == "tcp" && b.local_addr == "127.0.0.1")
+        {
+            model.runner_pid = Some(child.pid);
+        }
+    }
+    managed
+}
+
 /// Build a classified `Snapshot` from two consecutive process snapshots, listening ports, GPU state, and reap policy.
 pub fn build_snapshot(
     first: &[RawProcess],
@@ -744,9 +812,11 @@ pub fn build_snapshot(
         .map(|p| p.pid)
         .collect();
 
+    let mut gpu = gpu.clone();
+    let managed = ollama_children(first, second, ports, &mut gpu);
     let mut root_pids: HashSet<u32> = second
         .iter()
-        .filter(|p| is_agent_root(p))
+        .filter(|p| !managed.contains(&p.pid) && is_agent_root(p))
         .map(|p| p.pid)
         .collect();
 
@@ -1186,7 +1256,7 @@ pub fn build_snapshot(
     // Visible OllamaRunner nodes correlated with `gpu.ollama_models` and runner processes.
     let mut runner_pids_added: HashSet<u32> = HashSet::new();
     for p in second {
-        if !is_ollama_runner(p) || root_pids.contains(&p.pid) {
+        if !(managed.contains(&p.pid) || is_ollama_runner(p)) || root_pids.contains(&p.pid) {
             continue;
         }
         if !runner_pids_added.insert(p.pid) {
@@ -1201,6 +1271,9 @@ pub fn build_snapshot(
         let (gpu_ded, gpu_shr, wddm_spill) = gpu_usage_for_pids(&[p.pid], &gpu_map);
         let node_ports = ports_for_pids(&[p.pid], &port_map);
         let mut evidence = vec!["local LLM runner".to_string()];
+        if managed.contains(&p.pid) {
+            evidence.push(format!("Stable child of Ollama API owner PID {}", p.ppid));
+        }
         if !matching_models.is_empty() {
             evidence.push(format!("models: {}", matching_models.join(", ")));
         }
@@ -1427,7 +1500,10 @@ pub fn build_snapshot(
     });
 
     let mut snapshot = Snapshot {
-        inference: crate::inference::list(second, ports),
+        inference: crate::inference::list(second, ports)
+            .into_iter()
+            .filter(|s| !managed.contains(&s.pid))
+            .collect(),
         system_memory: None,
         details: Default::default(),
         schema_version: SCHEMA_VERSION,
@@ -1439,7 +1515,7 @@ pub fn build_snapshot(
         orphans,
         protected,
         ports: enriched_ports,
-        gpu: gpu.clone(),
+        gpu,
         warnings,
     };
     snapshot.details = crate::inspect::details(&snapshot, &second_map);

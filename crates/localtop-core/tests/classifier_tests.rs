@@ -1000,3 +1000,64 @@ fn schema_two_roundtrip() {
         s
     );
 }
+
+#[test]
+fn ollama_classifies_only_stable_children_and_never_guesses_between_models() {
+    let mut ps = vec![
+        make_proc(100, 1, "ollama.exe", Some("ollama serve"), 10, 100),
+        make_proc(101, 100, "llama-server.exe", None, 20, 90),
+        make_proc(102, 1, "llama-server", None, 30, 80),
+    ];
+    let ports = [(100, 11434), (101, 54276), (102, 8080)].map(|(pid, port)| PortBinding {
+        pid,
+        port,
+        local_addr: "127.0.0.1".into(),
+        protocol: "tcp".into(),
+        process_name: "test".into(),
+        exposed: false,
+        owner_state: ProcessState::Active,
+        agent: AgentKind::Unknown,
+    });
+    let mut gpu = localtop_core::collect_mock_snapshot().gpu;
+    let classify = |first: &[RawProcess], second: &[RawProcess], gpu: &GpuSnapshot| {
+        build_snapshot(first, second, &ports, gpu, &ReapConfig::default())
+    };
+    for model in &mut gpu.ollama_models {
+        model.runner_pid = None;
+    }
+    assert!(gpu.ollama_models.len() > 1);
+    assert!(classify(&ps, &ps, &gpu)
+        .gpu
+        .ollama_models
+        .iter()
+        .all(|m| m.runner_pid.is_none()));
+    gpu.ollama_models.truncate(1);
+    let s = classify(&ps, &ps, &gpu);
+    assert_eq!(s.gpu.ollama_models[0].runner_pid, Some(101));
+    assert_eq!(s.inference.len(), 1);
+    assert_eq!(s.inference[0].pid, 102);
+    assert_eq!(
+        s.trees
+            .iter()
+            .filter(|n| n.pid == 101 && n.role == NodeRole::OllamaRunner)
+            .count(),
+        1
+    );
+    let mut stale = ps.clone();
+    stale[1].creation_time_raw -= 1;
+    assert_eq!(
+        classify(&stale, &ps, &gpu).gpu.ollama_models[0].runner_pid,
+        None
+    );
+    ps[0].creation_time_raw = 25;
+    assert_eq!(
+        classify(&ps, &ps, &gpu).gpu.ollama_models[0].runner_pid,
+        None
+    );
+    ps[0].creation_time_raw = 10;
+    ps[2].ppid = 100;
+    assert_eq!(
+        classify(&ps, &ps, &gpu).gpu.ollama_models[0].runner_pid,
+        None
+    );
+}
