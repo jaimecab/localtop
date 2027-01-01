@@ -1,5 +1,5 @@
 use crate::model::{ProcessIdentity, RawProcess};
-use crate::process::extract_env_markers_from_keys;
+
 use std::time::{SystemTime, UNIX_EPOCH};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
@@ -9,8 +9,7 @@ pub fn collect_processes() -> Vec<RawProcess> {
         .with_memory()
         .with_exe(UpdateKind::OnlyIfNotSet)
         .with_cmd(UpdateKind::OnlyIfNotSet)
-        .with_cwd(UpdateKind::OnlyIfNotSet)
-        .with_environ(UpdateKind::OnlyIfNotSet);
+        .with_cwd(UpdateKind::OnlyIfNotSet);
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
 
     let now_secs = SystemTime::now()
@@ -22,7 +21,7 @@ pub fn collect_processes() -> Vec<RawProcess> {
     for (pid, proc_info) in sys.processes() {
         let pid_u32 = pid.as_u32();
         let ppid = proc_info.parent().map(|p| p.as_u32()).unwrap_or(0);
-        let name = proc_info.name().to_string_lossy().into_owned();
+        let name = super::printable(&proc_info.name().to_string_lossy());
         let exe_path = proc_info.exe().map(|p| p.to_string_lossy().into_owned());
         let cmd_parts: Vec<String> = proc_info
             .cmd()
@@ -36,22 +35,13 @@ pub fn collect_processes() -> Vec<RawProcess> {
         };
         let cwd = proc_info.cwd().map(|p| p.to_string_lossy().into_owned());
 
-        let env_keys: Vec<String> = proc_info
-            .environ()
-            .iter()
-            .map(|s| {
-                let text = s.to_string_lossy();
-                text.split('=').next().unwrap_or("").to_string()
-            })
-            .collect();
-        let env_markers = extract_env_markers_from_keys(env_keys.iter().map(String::as_str));
-
+        let env_markers = Vec::new();
         let start_time_secs = proc_info.start_time();
         let age_secs = now_secs.saturating_sub(start_time_secs);
 
         // macOS does not expose reliable per-process swap via sysinfo without elevated privileges.
         let rss_bytes = proc_info.memory();
-        let vm_read_denied = cmdline_raw.is_none() && exe_path.is_none() && pid_u32 > 1;
+        let vm_read_denied = cmdline_raw.is_none() && pid_u32 > 1;
         let name_lower = name.to_ascii_lowercase();
         let is_wsl_vmmem = matches!(name_lower.as_str(), "vmmem" | "vmmemwsl");
 

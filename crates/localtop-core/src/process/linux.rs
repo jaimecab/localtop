@@ -175,16 +175,8 @@ pub fn collect_processes() -> Vec<crate::model::RawProcess> {
             }
         };
 
-        let env_markers = match fs::read(proc_dir.join("environ")) {
-            Ok(bytes) => parse_environ_markers(&bytes),
-            Err(e) => {
-                if e.kind() == ErrorKind::PermissionDenied {
-                    vm_read_denied = true;
-                }
-                Vec::new()
-            }
-        };
-
+        let env_markers = Vec::new();
+        vm_read_denied |= cmdline_raw.is_none();
         let (rss_bytes, swap_bytes) = match fs::read_to_string(proc_dir.join("status")) {
             Ok(status) => {
                 let rss = parse_proc_status_kb(&status, "VmRSS")
@@ -208,7 +200,7 @@ pub fn collect_processes() -> Vec<crate::model::RawProcess> {
         let start_time_secs = btime.saturating_add(stat.starttime_ticks / ticks_per_sec);
         let age_secs = now_secs.saturating_sub(start_time_secs);
 
-        let name = stat.comm;
+        let name = super::printable(&stat.comm);
         let name_lower = name.to_ascii_lowercase();
         let is_wsl_vmmem = matches!(name_lower.as_str(), "vmmem" | "vmmemwsl");
 

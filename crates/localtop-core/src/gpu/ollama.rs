@@ -6,7 +6,7 @@ use serde::Deserialize;
 use crate::model::{OllamaModelInfo, RawProcess};
 
 pub const DEFAULT_OLLAMA_PS_URL: &str = "http://127.0.0.1:11434/api/ps";
-const OLLAMA_TIMEOUT: Duration = Duration::from_millis(150);
+const OLLAMA_TIMEOUT: Duration = Duration::from_millis(65);
 
 #[derive(Debug, Deserialize)]
 struct OllamaPsResponse {
@@ -16,6 +16,8 @@ struct OllamaPsResponse {
 
 #[derive(Debug, Deserialize)]
 struct OllamaPsModel {
+    #[serde(default)]
+    context_length: Option<u64>,
     name: String,
     #[serde(default)]
     size: u64,
@@ -32,11 +34,14 @@ pub fn collect_ollama(processes: &[RawProcess]) -> (bool, Vec<OllamaModelInfo>) 
     collect_ollama_at(DEFAULT_OLLAMA_PS_URL, processes)
 }
 
-/// Probe a specific Ollama `/api/ps` URL with strict 150ms synchronous timeouts.
+/// Probe a specific Ollama `/api/ps` URL with strict 65ms synchronous timeouts.
 ///
 /// Never blocks or panics; returns `(false, vec![])` on connection refusal, HTTP error,
 /// timeout, or malformed JSON.
 pub fn collect_ollama_at(url: &str, processes: &[RawProcess]) -> (bool, Vec<OllamaModelInfo>) {
+    if !crate::loopback_only(url) {
+        return (false, Vec::new());
+    }
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(OLLAMA_TIMEOUT)
@@ -49,15 +54,12 @@ pub fn collect_ollama_at(url: &str, processes: &[RawProcess]) -> (bool, Vec<Olla
         _ => return (false, Vec::new()),
     };
 
-    let body = match response.into_string() {
-        Ok(b) => b,
-        Err(_) => return (false, Vec::new()),
-    };
-
-    let parsed: OllamaPsResponse = match serde_json::from_str(&body) {
-        Ok(p) => p,
-        Err(_) => return (false, Vec::new()),
-    };
+    use std::io::Read;
+    let parsed: OllamaPsResponse =
+        match serde_json::from_reader(response.into_reader().take(524288)) {
+            Ok(p) => p,
+            Err(_) => return (false, Vec::new()),
+        };
 
     let now_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -95,13 +97,14 @@ pub fn collect_ollama_at(url: &str, processes: &[RawProcess]) -> (bool, Vec<Olla
             let runner_pid = correlate_runner_pid(&m.name, &runner_pids, &mut claimed);
 
             OllamaModelInfo {
-                name: m.name,
+                context_length: m.context_length,
+                name: crate::process::sanitize_cmdline_preview(&m.name),
                 size_bytes: m.size,
                 size_vram_bytes: m.size_vram,
                 size_cpu_bytes,
                 gpu_pct,
-                expires_at: m.expires_at,
-                status: m.status,
+                expires_at: m.expires_at.map(|v| crate::process::printable(&v)),
+                status: m.status.map(|v| crate::process::printable(&v)),
                 stuck_vram,
                 runner_pid,
             }
@@ -124,9 +127,7 @@ fn find_ollama_runner_processes(processes: &[RawProcess]) -> Vec<(u32, String)> 
                 .to_ascii_lowercase();
 
             let is_runner = name_lc.contains("ollama_llama_server")
-                || name_lc.contains("llama-server")
                 || cmd_lc.contains("ollama_llama_server")
-                || cmd_lc.contains("llama-server")
                 || (name_lc.starts_with("ollama") && cmd_lc.contains(" runner"))
                 || cmd_lc.contains("ollama runner");
 
@@ -169,12 +170,6 @@ fn correlate_runner_pid(
         }
     }
 
-    // Fallback: first unclaimed runner process.
-    if let Some((pid, _)) = runners.iter().find(|(pid, _)| !claimed.contains(pid)) {
-        claimed.insert(*pid);
-        return Some(*pid);
-    }
-
     None
 }
 
@@ -183,7 +178,7 @@ fn correlate_runner_pid(
 /// Supports `YYYY-MM-DDTHH:MM:SS`, optional fractional seconds, and `Z` / `±HH:MM` offset.
 pub fn parse_iso8601_to_unix_secs(input: &str) -> Option<i64> {
     let s = input.trim();
-    if s.len() < 19 {
+    if !s.is_ascii() || s.len() < 19 {
         return None;
     }
     let bytes = s.as_bytes();

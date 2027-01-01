@@ -11,7 +11,7 @@ mod impl_nvml {
     use crate::model::{GpuDeviceInfo, GpuProcessUsage};
 
     const WINDOWS_WDDM_HONESTY_NOTE: &str =
-        "WDDM PDH Dedicated Usage may slightly overcount shared surfaces vs NVML total.";
+        "NVML device usage can include driver reservations. WDDM PDH per-process totals may count shared surfaces twice.";
 
     pub struct NvmlSample {
         pub devices: Vec<GpuDeviceInfo>,
@@ -103,6 +103,7 @@ mod impl_nvml {
         let per_process = by_pid
             .into_iter()
             .map(|(pid, dedicated_bytes)| GpuProcessUsage {
+                source: "nvml".into(),
                 pid,
                 dedicated_bytes,
                 shared_bytes: None,

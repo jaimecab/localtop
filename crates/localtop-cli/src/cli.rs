@@ -28,7 +28,7 @@ pub struct Cli {
     pub interval: u64,
 
     /// Minimum orphan age in seconds before a process is eligible for cleanup.
-    #[arg(long, default_value_t = 90)]
+    #[arg(long, global = true, default_value_t = 90)]
     pub min_age: u64,
 
     #[command(subcommand)]
@@ -54,14 +54,16 @@ pub enum Commands {
         #[arg(long)]
         dry_run: bool,
 
-        /// Terminate verified orphan MCP processes after anti-TOCTOU re-checks.
+        /// Preview protected DETACHED workers (listeners, channels or reparenting). Incomplete scans stay blocked.
+        #[arg(long)]
+        include_detached: bool,
+        /// Confirm cleanup. Required for DETACHED even with --apply. --dry-run always wins.
+        #[arg(long)]
+        yes: bool,
+        /// Legacy confirmation for ordinary orphans only.
         /// If both --dry-run and --apply are passed, --dry-run wins.
         #[arg(long)]
         apply: bool,
-
-        /// Minimum orphan age in seconds before a process is eligible.
-        #[arg(long, default_value_t = 90)]
-        min_age: u64,
 
         /// Use deterministic mock snapshot data (never terminates real PIDs).
         #[arg(long)]
@@ -73,16 +75,24 @@ pub enum Commands {
     },
 }
 
-/// Returns true only when `--apply` is explicitly set and `--dry-run` is not.
+/// Only --yes can confirm a plan containing detached workers.
 /// When both flags are passed together, `--dry-run` wins as the safer option.
-pub fn effective_apply(dry_run: bool, apply: bool) -> bool {
-    apply && !dry_run
+pub fn effective_apply(dry_run: bool, apply: bool, yes: bool, include_detached: bool) -> bool {
+    !dry_run && (yes || (apply && !include_detached))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn detached_requires_yes_and_dry_run_wins() {
+        for apply in [false, true] {
+            assert!(!effective_apply(false, apply, false, true));
+            assert!(effective_apply(false, apply, true, true));
+            assert!(!effective_apply(true, apply, true, true));
+        }
+    }
     #[test]
     fn defaults_parse_cleanly() {
         let cli = Cli::try_parse_from(["localtop"]).unwrap();
@@ -122,16 +132,17 @@ mod tests {
             Commands::Reap {
                 dry_run,
                 apply,
-                min_age,
+                yes: _,
+                include_detached: _,
                 mock,
                 json,
             } => {
                 assert!(!dry_run);
                 assert!(!apply);
-                assert_eq!(min_age, 90);
+                assert_eq!(cli.min_age, 90);
                 assert!(!mock);
                 assert!(!json);
-                assert!(!effective_apply(dry_run, apply));
+                assert!(!effective_apply(dry_run, apply, false, false));
             }
         }
     }
@@ -154,25 +165,26 @@ mod tests {
             Commands::Reap {
                 dry_run,
                 apply,
-                min_age,
+                yes: _,
+                include_detached: _,
                 mock,
                 json,
             } => {
                 assert!(dry_run);
                 assert!(apply);
-                assert_eq!(min_age, 120);
+                assert_eq!(cli.min_age, 120);
                 assert!(mock);
                 assert!(json);
-                assert!(!effective_apply(dry_run, apply));
+                assert!(!effective_apply(dry_run, apply, false, false));
             }
         }
     }
 
     #[test]
     fn reap_apply_without_dry_run_enables_apply() {
-        assert!(effective_apply(false, true));
-        assert!(!effective_apply(true, false));
-        assert!(!effective_apply(false, false));
-        assert!(!effective_apply(true, true));
+        assert!(effective_apply(false, true, false, false));
+        assert!(!effective_apply(true, false, false, false));
+        assert!(!effective_apply(false, false, false, false));
+        assert!(!effective_apply(true, true, false, false));
     }
 }

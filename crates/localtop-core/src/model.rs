@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,6 +27,7 @@ pub enum NodeRole {
     Helper,
     WslVm,
     OllamaRunner,
+    InferenceServer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -35,11 +36,13 @@ pub enum ProcessState {
     Active,
     Duplicate,
     Orphan,
+    Detached,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "detail")]
 pub enum ProtectionReason {
+    Detached,
     LiveAncestor,
     ImmutableExclusion(String),
     AccessDeniedFailClosed,
@@ -131,6 +134,7 @@ pub struct GpuDeviceInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuProcessUsage {
+    pub source: String,
     pub pid: u32,
     pub dedicated_bytes: Option<u64>,
     pub shared_bytes: Option<u64>,
@@ -139,6 +143,7 @@ pub struct GpuProcessUsage {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OllamaModelInfo {
+    pub context_length: Option<u64>,
     pub name: String,
     pub size_bytes: u64,
     pub size_vram_bytes: u64,
@@ -166,6 +171,7 @@ pub struct KpiSummary {
     pub total_ai_swap_bytes: u64,
     pub active_mcp_count: usize,
     pub duplicate_mcp_count: usize,
+    pub detached_mcp_count: usize,
     pub orphan_mcp_count: usize,
     pub orphan_reclaimable_bytes: u64,
     pub local_ports_count: usize,
@@ -180,6 +186,8 @@ pub struct KpiSummary {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    pub system_memory: Option<crate::gpu::macos::SystemMemory>,
+    pub inference: Vec<crate::inference::Server>,
     #[serde(skip)]
     pub details: std::collections::HashMap<u32, crate::inspect::ProcessDetail>,
     pub schema_version: u32,
@@ -200,6 +208,7 @@ pub struct ReapConfig {
     pub min_age_secs: u64,
     pub double_snapshot_delay_ms: u64,
     pub apply: bool,
+    pub include_detached: bool,
     pub wddm_spill_threshold_bytes: u64,
 }
 
@@ -209,6 +218,7 @@ impl Default for ReapConfig {
             min_age_secs: 90,
             double_snapshot_delay_ms: 250,
             apply: false,
+            include_detached: false,
             wddm_spill_threshold_bytes: 250 * 1024 * 1024,
         }
     }

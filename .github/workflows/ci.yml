@@ -38,6 +38,22 @@ jobs:
       - name: Test workspace
         run: cargo test --workspace
 
+      - name: Linux musl tests and release smoke
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update -qq
+          sudo apt-get install -y musl-tools
+          cargo test --workspace --locked --target x86_64-unknown-linux-musl
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          target/x86_64-unknown-linux-musl/release/localtop status --short --mock
+
+      - name: Windows release size budget
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release --locked
+          if ((Get-Item target/release/localtop.exe).Length -ge 2MB) { throw 'Expected less than 2 MiB' }
+
       - name: Smoke test (--mock --once)
         run: cargo run -- --mock --once
 

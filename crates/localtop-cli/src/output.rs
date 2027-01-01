@@ -80,6 +80,7 @@ pub fn state_label(state: ProcessState) -> &'static str {
         ProcessState::Active => "ACTIVE",
         ProcessState::Duplicate => "DUP",
         ProcessState::Orphan => "ORPHAN",
+        ProcessState::Detached => "DETACHED",
     }
 }
 
@@ -90,12 +91,16 @@ pub fn role_label(role: NodeRole) -> &'static str {
         NodeRole::McpServer => "mcp",
         NodeRole::Helper => "helper",
         NodeRole::WslVm => "vmmem",
+        NodeRole::InferenceServer => "server",
         NodeRole::OllamaRunner => "ollama",
     }
 }
 
 pub fn reason_label(reason: &ProtectionReason) -> String {
     match reason {
+        ProtectionReason::Detached => {
+            "DETACHED: protected by default. Preview with localtop reap --include-detached. Requires --yes to apply".into()
+        }
         ProtectionReason::LiveAncestor => "live ancestor".to_string(),
         ProtectionReason::ImmutableExclusion(rule) => format!("excluded: {rule}"),
         ProtectionReason::AccessDeniedFailClosed => "access denied (fail-closed)".to_string(),
@@ -142,7 +147,7 @@ fn render_node_rows(out: &mut String, node: &CollapsedNode, depth: usize) {
     }
     if node.wddm_spill {
         let shared = fmt_opt_bytes(node.gpu_shared_bytes);
-        flags.push(format!("WDDM SPILL ({shared})"));
+        flags.push(format!("SHARED GPU MEM ({shared})"));
     }
     if let Some(reason) = &node.protection {
         flags.push(reason_label(reason));
@@ -203,7 +208,10 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
     };
     let mut gpu_flags = Vec::new();
     if k.wddm_spill_alert {
-        gpu_flags.push(format!("WDDM SPILL ({})", fmt_bytes(k.wddm_spill_bytes)));
+        gpu_flags.push(format!(
+            "SHARED GPU MEM ({})",
+            fmt_bytes(k.wddm_spill_bytes)
+        ));
     }
     if k.stuck_vram_alert {
         gpu_flags.push("STUCK-VRAM".to_string());
@@ -216,17 +224,25 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
 
     out.push_str("### KPIs\n\n");
     out.push_str("| Metric | Value |\n| --- | --- |\n");
+    if !snapshot.mock_mode && snapshot.platform != "linux" {
+        let _ = writeln!(
+            out,
+            "| AI RAM (RSS) | {} (per-process swap unavailable) |",
+            fmt_bytes(k.total_ai_rss_bytes)
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "| AI RAM + Swap | {} (RSS {} + Swap {}) |",
+            fmt_bytes(total_ai),
+            fmt_bytes(k.total_ai_rss_bytes),
+            fmt_bytes(k.total_ai_swap_bytes)
+        );
+    }
     let _ = writeln!(
         out,
-        "| AI RAM + Swap | {} (RSS {} + Swap {}) |",
-        fmt_bytes(total_ai),
-        fmt_bytes(k.total_ai_rss_bytes),
-        fmt_bytes(k.total_ai_swap_bytes)
-    );
-    let _ = writeln!(
-        out,
-        "| MCP Active / Duplicate / Orphans | {} / {} / {} |",
-        k.active_mcp_count, k.duplicate_mcp_count, k.orphan_mcp_count
+        "| MCP Active / Duplicate / Orphans / Detached | {} / {} / {} / {} |",
+        k.active_mcp_count, k.duplicate_mcp_count, k.orphan_mcp_count, k.detached_mcp_count
     );
     let _ = writeln!(
         out,
@@ -326,6 +342,12 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
         out.push('\n');
     }
 
+    if let Some(mem) = &snapshot.system_memory {
+        let _ = writeln!(out, "- {}", mem.summary());
+    }
+    for s in &snapshot.inference {
+        let _ = writeln!(out, "- {}", s.summary());
+    }
     // GPU & Ollama
     out.push_str("### GPU & Ollama\n\n");
     if snapshot.gpu.devices.is_empty() {
@@ -367,11 +389,11 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
         .filter(|p| p.wddm_spill)
         .collect();
     if !spill_procs.is_empty() {
-        out.push_str("WDDM Spill Processes:\n");
+        out.push_str("WDDM shared GPU memory (possible VRAM pressure):\n");
         for proc_gpu in spill_procs {
             let _ = writeln!(
                 out,
-                "- PID {}: dedicated {} | shared {} | **WDDM SPILL**",
+                "- PID {}: dedicated {} | shared {} | **SHARED GPU MEM**",
                 proc_gpu.pid,
                 fmt_opt_bytes(proc_gpu.dedicated_bytes),
                 fmt_opt_bytes(proc_gpu.shared_bytes),
@@ -385,8 +407,10 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
     } else if snapshot.gpu.ollama_models.is_empty() {
         out.push_str("Ollama: reachable, no models loaded.\n\n");
     } else {
-        out.push_str("| Model | Size | VRAM | CPU | GPU % | Runner PID | Status | Alert |\n");
-        out.push_str("| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |\n");
+        out.push_str(
+            "| Model | Size | VRAM | CPU | GPU % | Context | Runner PID | Status | Alert |\n",
+        );
+        out.push_str("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |\n");
         for model in &snapshot.gpu.ollama_models {
             let pid = model
                 .runner_pid
@@ -395,12 +419,15 @@ pub fn render_once_table(snapshot: &Snapshot) -> String {
             let alert = if model.stuck_vram { "STUCK-VRAM" } else { "ok" };
             let _ = writeln!(
                 out,
-                "| {} | {} | {} | {} | {:.0}% | {} | {} | {} |",
+                "| {} | {} | {} | {} | {:.0}% | {} | {} | {} | {} |",
                 escape_md(&model.name),
                 fmt_bytes(model.size_bytes),
                 fmt_bytes(model.size_vram_bytes),
                 fmt_bytes(model.size_cpu_bytes),
                 model.gpu_pct,
+                model
+                    .context_length
+                    .map_or_else(|| "—".into(), |n| n.to_string()),
                 pid,
                 escape_md(status),
                 alert,
@@ -581,6 +608,8 @@ mod tests {
     #[test]
     fn render_once_table_shows_em_dash_for_unknown_vram() {
         let snap = Snapshot {
+            inference: vec![],
+            system_memory: None,
             details: Default::default(),
             schema_version: SCHEMA_VERSION,
             timestamp_utc: "2026-12-30T12:00:00Z".to_string(),

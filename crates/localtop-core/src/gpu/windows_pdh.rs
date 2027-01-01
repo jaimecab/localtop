@@ -58,6 +58,7 @@ pub fn aggregate_pdh_samples(
         .map(|(pid, (dedicated_bytes, shared_bytes))| {
             let wddm_spill = shared_bytes.unwrap_or(0) > spill_threshold_bytes;
             GpuProcessUsage {
+                source: "pdh".into(),
                 pid,
                 dedicated_bytes,
                 shared_bytes,

@@ -6,6 +6,23 @@ pub mod windows_pdh;
 
 use crate::model::{GpuSnapshot, RawProcess};
 
+#[cfg(any(windows, target_os = "linux"))]
+pub fn status_devices() -> Vec<crate::GpuDeviceInfo> {
+    let devices = nvml::collect_nvml(false).devices;
+    #[cfg(target_os = "linux")]
+    let devices = {
+        let mut extra = linux_drm::collect_at(
+            std::path::Path::new("/sys/class/drm"),
+            None,
+            !devices.is_empty(),
+        )
+        .0;
+        extra.extend(devices);
+        extra
+    };
+    devices
+}
+
 /// Collect GPU device metrics, per-process VRAM usage, and Ollama runner status.
 pub fn collect_gpu(processes: &[RawProcess], wddm_spill_threshold_bytes: u64) -> GpuSnapshot {
     #[cfg(target_os = "windows")]
@@ -20,11 +37,24 @@ pub fn collect_gpu(processes: &[RawProcess], wddm_spill_threshold_bytes: u64) ->
     let (devices, per_process) = {
         let _ = wddm_spill_threshold_bytes;
         let sample = nvml::collect_nvml(false);
-        if sample.devices.is_empty() {
-            linux_drm::collect_drm_fallback()
-        } else {
-            (sample.devices, sample.per_process)
+        let (mut devices, mut usage) = linux_drm::collect_at(
+            std::path::Path::new("/sys/class/drm"),
+            Some(std::path::Path::new("/proc")),
+            !sample.devices.is_empty(),
+        );
+        devices.extend(sample.devices);
+        for n in sample.per_process {
+            if let Some(row) = usage.iter_mut().find(|r| r.pid == n.pid) {
+                row.dedicated_bytes = row
+                    .dedicated_bytes
+                    .zip(n.dedicated_bytes)
+                    .map(|(a, b)| a.saturating_add(b));
+                row.source = "drm-fdinfo+nvml".into();
+            } else {
+                usage.push(n);
+            }
         }
+        (devices, usage)
     };
 
     #[cfg(target_os = "macos")]

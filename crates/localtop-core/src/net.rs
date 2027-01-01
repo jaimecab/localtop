@@ -29,7 +29,7 @@ pub fn collect_ports() -> Vec<PortBinding> {
             local_addr,
             protocol,
             pid,
-            process_name: listener.process.name,
+            process_name: crate::process::printable(&listener.process.name),
             exposed,
             owner_state: ProcessState::Active,
             agent: AgentKind::Unknown,

@@ -11,7 +11,9 @@
 
 The stable release monitors Claude Code, Codex CLI, Cursor, OpenCode, Ollama and WSL2. It groups wrappers such as `cmd → npx → node` with their workers. `EXPOSED` means a wildcard bind, which does not establish internet reachability.
 
-[Version 0.2.0](https://github.com/jaimecab/localtop/releases/tag/v0.2.0) adds Gemini CLI, Windsurf/Cascade, VS Code, Cline, Roo Code and LM Studio detection, a process inspector and [status bar output](#status-bars).
+[Version 0.3.0](https://github.com/jaimecab/localtop/releases/tag/v0.3.0) lets you compare two moments in a session. Press **b**, open a project, then press **v** to see which workers started, which listeners appeared and how memory changed. Inspect a worker with **i** before deciding whether to clean it up.
+
+Also supported are Gemini CLI, Windsurf/Cascade, VS Code, Cline, Roo Code and LM Studio. For a one-line summary see [status bars](#status-bars).
 
 ## Privacy
 
@@ -21,13 +23,23 @@ The monitor runs locally without telemetry. It uses OS process metadata, listene
 
 - **Zero shellouts:** No `lsof`, `netstat`, `wmic`, `ps`, `nvidia-smi`, `rocm-smi`, or `powermetrics` subprocesses.
 - **No `tokio`:** Lightweight synchronous collection (`< 2 MiB` stripped LTO release binary).
-- **Windows:** Toolhelp32 + `GetProcessTimes` + PEB reads (marker key names only, never values), locale-independent PDH via `PdhAddEnglishCounterW` for WDDM dedicated/shared GPU memory, dynamic `nvml.dll` loading via `nvml-wrapper`.
-- **Linux:** Direct `/proc` parsing including `VmRSS` and `VmSwap`, `systemd --user` reparent detection, dynamic `libnvidia-ml.so.1`, and `/proc/<pid>/fdinfo` DRM fallback.
-- **macOS:** `sysinfo` process collector with `launchd` reparent detection; unavailable per-process VRAM renders honestly as `—` (never `0 MB`).
-- **Ollama probe:** Synchronous `ureq` GET to `http://127.0.0.1:11434/api/ps` with a strict `150 ms` timeout.
+- **Windows:** Toolhelp32 + `GetProcessTimes` + PEB reads (launch metadata, no environment scan), locale-independent PDH via `PdhAddEnglishCounterW` for WDDM dedicated/shared GPU memory, dynamic `nvml.dll` loading via `nvml-wrapper`.
+- **Linux:** Direct `/proc` parsing including `VmRSS` and `VmSwap`, `systemd --user` reparent detection, dynamic `libnvidia-ml.so.1`, AMD VRAM and utilization from `/sys/class/drm/card*/device`, and per-process DRM counters from `/proc/<pid>/fdinfo` when available. No ROCm tools required.
+- **macOS:** `sysinfo` process collector with `launchd` reparent detection. Apple Silicon shows system-wide unified RAM and swap. These are occupancy figures, separate from the macOS memory pressure gauge.
+- **Ollama probe:** Synchronous `ureq` GET to `http://127.0.0.1:11434/api/ps` with a `65 ms` timeout. The GPU panel shows context length when available. A single stable llama-server child of the API owner can be associated with a single loaded model. Ambiguous assignments remain unset.
 
-- **LM Studio** — `localtop --lm-studio` optionally counts models at `127.0.0.1:1234/v1/models` with a 140 ms timeout and no redirects. Requires a recognized server listening on IPv4 loopback or a wildcard address. No API credentials are used. Process detection works without this flag.
+- **LM Studio** — `localtop --lm-studio` optionally counts models at `127.0.0.1:1234/v1/models` with a 65 ms timeout and no redirects. Requires a recognized server listening on IPv4 loopback or a wildcard address. No API credentials are used. Process detection works without this flag.
 - **Editor attribution** — Workers inherit their live host. Cline and Roo Code are shown separately when their launcher or extension entry point is visible. Shared extension hosts without a distinct signature appear under VS Code.
+
+## Compare a session
+
+Run `localtop`. Press **b** before opening a project, start your agent, and press **v** to see new and departed workers, listener changes and memory deltas. **B** clears the sample. It lives in RAM until replaced or you quit. A reused PID counts as a departure and an arrival.
+
+Use **i** to check why a worker is **DETACHED**. An open pipe, socket, terminal or listener can outlive its parent. On Windows and macOS, reparenting to PID 0 or 1 also triggers protection. On Linux, incomplete descriptor metadata blocks cleanup even with opt-in. Descriptor contents are never read.
+
+`localtop reap --include-detached` previews eligible detached workers alongside ordinary orphans. This mode requires `--yes` for execution. `--apply` alone cannot confirm it. `--dry-run` always wins. The TUI never reaps detached workers.
+
+llama.cpp, vLLM, mlx_lm.server and KoboldCpp show their PID and listening ports. Only recognized servers with IPv4 loopback or wildcard listeners are probed on 127.0.0.1. A listening socket alone does not establish API readiness. Each probe has a 65 ms timeout and redirects disabled.
 
 ## Fail-Closed Safety Contract
 
@@ -37,7 +49,7 @@ The monitor runs locally without telemetry. It uses OS process metadata, listene
 2. **Immutable exclusions:** Editors (`code`), browsers (`chrome`, `msedge`, `firefox`, `brave`, `safari`), terminals, databases (`postgres`, `mysqld`, `redis-server`), `docker`/`dockerd`, `ollama`/`llama-server`, OS services, and `vmmem`/`vmmemwsl` are never candidates.
 3. **Access-denied fail-closed:** Processes where `vm_read_denied == true` (e.g., sandbox services) are always protected.
 4. **Dead or reparented parent:** Parent is missing, reparented to PID 1 / `systemd --user`, or recycled (`parent.creation_time_raw > child.creation_time_raw`).
-5. **Explicit signature:** A known executable or command-line signature is required. Inherited environment markers alone never qualify. Generic `node`/`python` processes are never reaped.
+5. **Explicit signature:** A known executable or command-line signature is required. The monitor does not scan process environments. Generic `node`/`python` processes are never reaped.
 6. **Minimum age gate:** Default `90s` (`--min-age`).
 7. **Double-snapshot confirmation:** Identical `(pid, creation_time_raw)` across two snapshots.
 8. **Anti-TOCTOU termination:** Before terminating, `(pid, creation_time_raw)` and immutable exclusions are re-queried. If both `--dry-run` and `--apply` are passed to `reap`, `--dry-run` wins.
@@ -48,10 +60,11 @@ Wrapper PIDs are displayed for context and excluded from automatic termination. 
 
 | Area | Limitation |
 | --- | --- |
-| Windows WDDM | PDH `Dedicated Usage` may slightly overcount shared surfaces compared to NVML total VRAM. |
+| Process memory | Windows and macOS report RSS only. Process swap fields are zero placeholders on those systems. |
+| Windows WDDM | NVML device usage can include driver reservations. Compare with `nvidia-smi --query-gpu=memory.used,memory.reserved --format=csv`. PDH process totals may count shared surfaces twice. |
 | WSL2 `vmmem` | Windows cannot attribute individual Linux container processes inside `vmmemWSL` directly; shown as one aggregate VM node. |
-| macOS Unified Memory | Per-process GPU VRAM is unavailable without root; `localtop` displays `—` instead of a misleading `0 MB`. |
-| Ollama `/api/ps` | Probes local default `127.0.0.1:11434` only with a `150 ms` timeout. |
+| macOS Unified Memory | Per-process VRAM is unavailable and displays as `—`. |
+| Ollama `/api/ps` | Probes local default `127.0.0.1:11434` only with a `65 ms` timeout. |
 
 ## Install
 
@@ -63,13 +76,19 @@ Choose one installation method.
 brew install jaimecab/tap/localtop
 ```
 
-**Cargo** (build v0.2.0 directly from the GitHub tag)
+**Cargo** (build from source)
 
 ```sh
-cargo install --locked --git https://github.com/jaimecab/localtop.git --tag v0.2.0 localtop-cli
+cargo install localtop-cli
 ```
 
-The registry commands `cargo install localtop-cli` and `cargo binstall localtop-cli` follow crates.io, where the latest package at launch is 0.1.0. Use the Git tag, Homebrew, [release archives](https://github.com/jaimecab/localtop/releases/tag/v0.2.0) or the scripts below for 0.2.0.
+**cargo-binstall** (prebuilt binaries, requires cargo-binstall)
+
+```sh
+cargo binstall localtop-cli
+```
+
+The executable is `localtop`. Download [v0.3.0 archives and checksums](https://github.com/jaimecab/localtop/releases/tag/v0.3.0) for Windows x64, Linux x64 (musl) and both Mac architectures.
 
 **Linux x64 and macOS**
 
@@ -98,13 +117,14 @@ localtop --mock
 localtop --once
 localtop --mock --once
 
-# JSON snapshot (schema_version = 1)
+# JSON snapshot (schema_version = 2)
 localtop --json
 localtop --mock --json
 
 # Dry-run orphan cleanup (default; safe preview with proof & protected list)
 localtop reap
 localtop reap --dry-run --min-age 120
+localtop reap --include-detached --dry-run
 
 # Execute verified orphan cleanup (re-checks PID identity before termination)
 localtop reap --apply
@@ -121,10 +141,10 @@ localtop reap --mock --json
 Use `localtop status --short --mock` to preview a single line.
 
 ```text
-localtop 4a/14o | 7.2/8.0G VRAM | 1 exp
+localtop 4a/14o/0d | 7.2/8.0G VRAM | 1 exp
 ```
 
-The counts show active MCP workers, orphan candidates and wildcard listeners. Status takes two quick samples without the normal 250 ms pause or model probes. It is read-only. Missing GPU data appears as a dash. If collection exceeds its time budget, status reports unavailable instead of inventing zeros. Use the regular dry run to verify candidates.
+The counts show active MCP workers, orphan candidates, protected detached workers and wildcard listeners. Status takes two quick samples without the normal 250 ms pause or model probes. It is read-only. Missing GPU data appears as a dash. If collection exceeds its time budget, status reports unavailable instead of inventing zeros. Use the regular dry run to verify candidates.
 
 **tmux** — add to `~/.tmux.conf`
 
@@ -161,6 +181,7 @@ format = "[$output]($style) "
 | `i` | Inspect the selected process or port owner. Esc closes the read-only inspector. |
 | `Tab` | Switch between the tree and listening ports |
 | `/` | Filter by name, agent or port. Enter applies and Esc clears. |
+| `b` / `v` / `B` | Save, compare or clear an in-memory baseline |
 | `s` | Cycle tree, resident RAM, dedicated VRAM, oldest first |
 | `↑` / `↓` or `j` / `k` | Select tree or orphan row |
 | `Enter` / `Space` / `←` / `→` | Fold / unfold selected root |

@@ -27,15 +27,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(Commands::Reap {
         dry_run,
         apply,
-        min_age,
+        yes,
+        include_detached,
         mock,
         json,
     }) = args.command
     {
         let use_mock = mock || args.mock;
-        let requested_apply = effective_apply(dry_run, apply);
+        let requested_apply = effective_apply(dry_run, apply, yes, include_detached);
         let cfg = ReapConfig {
-            min_age_secs: min_age,
+            min_age_secs: args.min_age,
+            include_detached,
             apply: requested_apply && !use_mock,
             ..ReapConfig::default()
         };

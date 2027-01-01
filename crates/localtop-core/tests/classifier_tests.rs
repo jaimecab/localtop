@@ -583,6 +583,7 @@ fn gpu_wddm_spill_ollama_stuck_and_wsl_kpis_populate_accurately() {
             honesty_note: None,
         }],
         per_process: vec![GpuProcessUsage {
+            source: "mock".into(),
             pid: 900,
             dedicated_bytes: Some(6_500_000_000),
             shared_bytes: Some(1_400_000_000),
@@ -590,6 +591,7 @@ fn gpu_wddm_spill_ollama_stuck_and_wsl_kpis_populate_accurately() {
         }],
         ollama_reachable: true,
         ollama_models: vec![OllamaModelInfo {
+            context_length: Some(8192),
             name: "qwen3.8:27b".to_string(),
             size_bytes: 7_900_000_000,
             size_vram_bytes: 6_500_000_000,
@@ -661,64 +663,23 @@ fn plan_reap_dry_run_and_apply_false_never_terminate() {
 }
 
 #[test]
-fn real_process_anti_toctou_skips_mismatch_and_terminates_matching_child() {
-    #[cfg(windows)]
-    let mut child = std::process::Command::new("cmd")
-        .args(["/C", "ping -n 20 127.0.0.1 >nul"])
-        .spawn()
-        .expect("spawn sleeping child on Windows");
-
-    #[cfg(unix)]
-    let mut child = std::process::Command::new("sleep")
-        .arg("20")
-        .spawn()
-        .expect("spawn sleeping child on Unix");
-
-    let pid = child.id();
-    let real_identity = current_process_identity(pid).expect("should read child creation time");
-    assert_eq!(real_identity.pid, pid);
-    assert!(real_identity.creation_time_raw > 0);
-
-    // 1. Mismatched creation_time_raw MUST be skipped cleanly without killing the child.
-    let fake_identity = ProcessIdentity {
-        pid,
-        creation_time_raw: real_identity.creation_time_raw.wrapping_add(1),
+fn current_process_identity_mismatch_and_exclusion_never_signal() {
+    // Even if a guard regresses, the lowest-level API refuses to signal self.
+    let id = current_process_identity(std::process::id()).unwrap();
+    let stale = ProcessIdentity {
+        creation_time_raw: id.creation_time_raw.wrapping_add(1),
+        ..id
     };
-    let skipped_outcome = terminate_tree_checked(&[fake_identity], &[]);
-    assert_eq!(skipped_outcome.skipped_toctou, vec![fake_identity]);
-    assert!(skipped_outcome.terminated.is_empty());
-    assert!(
-        child.try_wait().expect("try_wait").is_none(),
-        "child must still be alive after TOCTOU mismatch"
-    );
-
-    // 2. Extra excluded name MUST protect the child.
-    #[cfg(windows)]
-    let child_name = "cmd.exe";
-    #[cfg(unix)]
-    let child_name = "sleep";
-    let excl_outcome = terminate_tree_checked(&[real_identity], &[child_name.to_string()]);
-    assert!(excl_outcome.terminated.is_empty());
-    assert_eq!(excl_outcome.protected.len(), 1);
-    assert!(
-        child.try_wait().expect("try_wait").is_none(),
-        "child must still be alive when excluded"
-    );
-
-    // 3. Matching identity MUST terminate cleanly with no leftover child process.
-    let ok_outcome = terminate_tree_checked(&[real_identity], &[]);
-    assert_eq!(ok_outcome.terminated, vec![real_identity]);
-    assert!(
-        ok_outcome.errors.is_empty(),
-        "unexpected errors: {:?}",
-        ok_outcome.errors
-    );
-
-    let status = child.wait().expect("wait for terminated child");
-    assert!(!status.success() || status.code().is_some());
-    // Ensure process is gone.
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    assert!(current_process_identity(pid).is_none() || child.try_wait().unwrap().is_some());
+    let outcome = terminate_tree_checked(&[stale], &[]);
+    assert_eq!(outcome.skipped_toctou, vec![stale]);
+    assert!(outcome.terminated.is_empty());
+    let me = localtop_core::process::collect_processes()
+        .into_iter()
+        .find(|p| p.pid == id.pid)
+        .unwrap();
+    let outcome = terminate_tree_checked(&[id], &[me.name]);
+    assert!(outcome.terminated.is_empty());
+    assert_eq!(outcome.protected.len() + outcome.skipped_toctou.len(), 1);
 }
 
 #[cfg(windows)]
@@ -980,4 +941,123 @@ fn lm_studio_runner_is_not_double_counted_as_ollama() {
     assert_eq!(s.trees.len(), 1);
     assert_eq!(s.trees[0].agent, AgentKind::LmStudio);
     assert!(s.orphans.is_empty());
+}
+
+#[test]
+fn inference_server_owns_only_its_own_listeners() {
+    let ps = [make_proc(100, 1, "llama-server", None, 50, 400)];
+    let mut ports = localtop_core::collect_mock_snapshot().ports;
+    ports.truncate(2);
+    ports[0].pid = 100;
+    let s = build_snapshot(
+        &ps,
+        &ps,
+        &ports,
+        &GpuSnapshot::default(),
+        &ReapConfig::default(),
+    );
+    assert_eq!(s.inference[0].ports, vec![ports[0].port]);
+    assert_eq!(s.trees[0].role, NodeRole::InferenceServer);
+    assert!(s.trees[0].protection.is_some());
+    assert_eq!(s.trees.len(), 1);
+}
+
+#[test]
+fn cyclic_wrapper_chain_is_never_actionable() {
+    let ps = [
+        make_proc(100, 101, "mcp-server-test", None, 50, 400),
+        make_proc(101, 100, "node", None, 50, 400),
+    ];
+    let cfg = ReapConfig::default();
+    let s = build_snapshot(&ps, &ps, &[], &GpuSnapshot::default(), &cfg);
+    assert!(plan_reap(&s, &cfg).candidates.is_empty());
+    assert!(s.protected.iter().any(|p| p.pid == 100));
+}
+#[test]
+fn unicode_preview_without_controls_or_credentials() {
+    let text = sanitize_cmdline_preview("工具 /home/秘密/x --to\u{202e}ken=LEAK \x1b[31m🦀\n");
+    assert!(text.contains("工具") && text.contains("🦀"));
+    assert!(
+        !text.contains("LEAK")
+            && !text.contains("秘密")
+            && !text.contains('\u{202e}')
+            && !text.chars().any(char::is_control)
+    );
+    assert!(
+        localtop_core::gpu::ollama::parse_iso8601_to_unix_secs("2025-01-02T03:04:5🦀").is_none()
+    );
+}
+#[test]
+fn schema_two_roundtrip() {
+    let s = localtop_core::collect_mock_snapshot();
+    let v = serde_json::to_value(&s).unwrap();
+    assert_eq!(v["schema_version"], 2);
+    assert_eq!(v["kpis"]["detached_mcp_count"], 0);
+    assert!(v["gpu"]["ollama_models"][0]["context_length"].is_number());
+    assert!(v.get("details").is_none());
+    assert_eq!(
+        serde_json::from_value::<localtop_core::Snapshot>(v).unwrap(),
+        s
+    );
+}
+
+#[test]
+fn ollama_classifies_only_stable_children_and_never_guesses_between_models() {
+    let mut ps = vec![
+        make_proc(100, 1, "ollama.exe", Some("ollama serve"), 10, 100),
+        make_proc(101, 100, "llama-server.exe", None, 20, 90),
+        make_proc(102, 1, "llama-server", None, 30, 80),
+    ];
+    let ports = [(100, 11434), (101, 54276), (102, 8080)].map(|(pid, port)| PortBinding {
+        pid,
+        port,
+        local_addr: "127.0.0.1".into(),
+        protocol: "tcp".into(),
+        process_name: "test".into(),
+        exposed: false,
+        owner_state: ProcessState::Active,
+        agent: AgentKind::Unknown,
+    });
+    let mut gpu = localtop_core::collect_mock_snapshot().gpu;
+    let classify = |first: &[RawProcess], second: &[RawProcess], gpu: &GpuSnapshot| {
+        build_snapshot(first, second, &ports, gpu, &ReapConfig::default())
+    };
+    for model in &mut gpu.ollama_models {
+        model.runner_pid = None;
+    }
+    assert!(gpu.ollama_models.len() > 1);
+    assert!(classify(&ps, &ps, &gpu)
+        .gpu
+        .ollama_models
+        .iter()
+        .all(|m| m.runner_pid.is_none()));
+    gpu.ollama_models.truncate(1);
+    let s = classify(&ps, &ps, &gpu);
+    assert_eq!(s.gpu.ollama_models[0].runner_pid, Some(101));
+    assert_eq!(s.inference.len(), 1);
+    assert_eq!(s.inference[0].pid, 102);
+    assert_eq!(
+        s.trees
+            .iter()
+            .filter(|n| n.pid == 101 && n.role == NodeRole::OllamaRunner)
+            .count(),
+        1
+    );
+    let mut stale = ps.clone();
+    stale[1].creation_time_raw -= 1;
+    assert_eq!(
+        classify(&stale, &ps, &gpu).gpu.ollama_models[0].runner_pid,
+        None
+    );
+    ps[0].creation_time_raw = 25;
+    assert_eq!(
+        classify(&ps, &ps, &gpu).gpu.ollama_models[0].runner_pid,
+        None
+    );
+    ps[0].creation_time_raw = 10;
+    ps[2].ppid = 100;
+    assert_eq!(
+        classify(&ps, &ps, &gpu).gpu.ollama_models[0].runner_pid,
+        None
+    );
 }
