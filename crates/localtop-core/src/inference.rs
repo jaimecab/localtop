@@ -122,6 +122,43 @@ fn parse(b: Backend, reader: impl Read) -> Option<Option<usize>> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VllmMetrics {
+    /// Fraction of the KV cache in use (1.0 means 100%).
+    pub kv_cache_usage: Option<f64>,
+    pub running: Option<u32>,
+    pub waiting: Option<u32>,
+}
+
+/// Read one series per gauge. Do not pick an arbitrary engine from a multi-engine scrape.
+pub fn parse_vllm_metrics(text: &str) -> VllmMetrics {
+    let gauge = |name: &str| {
+        let mut samples = text.lines().filter_map(|line| {
+            let mut tail = line.trim_start().strip_prefix(name)?;
+            if tail.starts_with('{') {
+                // A quoted model name can itself contain spaces and closing braces.
+                tail = tail.rsplit_once('}')?.1;
+            }
+            tail.strip_prefix([' ', '\t'])
+        });
+        let mut fields = samples.next()?.split_ascii_whitespace();
+        let value = fields.next()?.parse::<f64>().ok()?;
+        if let Some(timestamp) = fields.next() {
+            timestamp.parse::<i64>().ok()?;
+        }
+        (fields.next().is_none() && samples.next().is_none()).then_some(value)
+    };
+    let count = |name| {
+        let n = gauge(name)?;
+        (n.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&n)).then_some(n as u32)
+    };
+    VllmMetrics {
+        kv_cache_usage: gauge("vllm:kv_cache_usage_perc").filter(|v| (0.0..=1.0).contains(v)),
+        running: count("vllm:num_requests_running"),
+        waiting: count("vllm:num_requests_waiting"),
+    }
+}
+
 pub(crate) fn probe(servers: &mut [Server], ports: &[PortBinding]) {
     if servers.is_empty() {
         return;
@@ -163,6 +200,49 @@ pub(crate) fn probe(servers: &mut [Server], ports: &[PortBinding]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vllm_gauges_keep_a_real_zero() {
+        let body = r#"# TYPE vllm:kv_cache_usage_perc gauge
+vllm:kv_cache_usage_perc{model_name="demo"} 0.25
+vllm:num_requests_running{engine="0",model_name="demo } two"} 2.0
+vllm:num_requests_waiting{model_name="demo"} 0.0
+vllm:num_requests_waiting_by_reason{reason="capacity"} 9"#;
+        assert_eq!(
+            parse_vllm_metrics(body),
+            VllmMetrics {
+                kv_cache_usage: Some(0.25),
+                running: Some(2),
+                waiting: Some(0),
+            }
+        );
+    }
+
+    #[test]
+    fn vllm_invalid_or_ambiguous_gauges_stay_absent() {
+        let body = "# vllm:num_requests_waiting 1\nvllm:num_requests_waiting_by_reason 7\n\
+                    vllm:num_requests_running{engine=\"0\"} 1\nvllm:num_requests_running{engine=\"1\"} 2";
+        assert_eq!(parse_vllm_metrics(body), VllmMetrics::default());
+        for bad in [
+            "",
+            "oops",
+            "NaN",
+            "+Inf",
+            "-1",
+            "1.5",
+            "4294967296",
+            "0 bad",
+        ] {
+            let sample = format!(
+                "vllm:kv_cache_usage_perc {bad}\nvllm:num_requests_running {bad}\n\
+                                  vllm:num_requests_waiting\t3 1700000000000"
+            );
+            let parsed = parse_vllm_metrics(&sample);
+            assert_eq!(parsed.kv_cache_usage, None, "{bad}");
+            assert_eq!(parsed.running, None, "{bad}");
+            assert_eq!(parsed.waiting, Some(3));
+        }
+    }
+
     #[test]
     fn report_shapes() {
         for (b, body, count) in [
