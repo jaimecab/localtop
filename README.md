@@ -1,11 +1,13 @@
 # localtop
 
+![localtop mock demo showing live VRAM gauge, sparklines, 14 orphan MCP processes, a dry-run proof modal and simulated cleanup from 7.7 to 2.1 GiB](https://raw.githubusercontent.com/jaimecab/localtop/main/docs/localtop.gif)
+
+Try the simulated dashboard with `localtop --mock`. [See a real Windows capture](https://github.com/jaimecab/localtop/blob/main/docs/localtop-live.png).
+
 [![CI](https://github.com/jaimecab/localtop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jaimecab/localtop/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/jaimecab/localtop)](https://github.com/jaimecab/localtop/releases/latest)
 [![crates.io](https://img.shields.io/crates/v/localtop-cli)](https://crates.io/crates/localtop-cli)
 [![License](https://img.shields.io/crates/l/localtop-cli)](LICENSE)
-
-![localtop mock demo showing live VRAM gauge, sparklines, 14 orphan MCP processes, a dry-run proof modal and simulated cleanup from 7.7 to 2.1 GiB](docs/localtop.gif)
 
 **localtop** is a `< 2 MiB` synchronous Rust TUI for Windows, Linux and macOS that maps your local AI stack — coding agents, MCP process trees, listening ports and GPU VRAM — in one terminal. Preview orphan cleanup safely with `localtop reap --dry-run` before touching a single PID.
 
@@ -63,7 +65,7 @@ localtop status --short --mock
 
 Live capture on Windows 11 with an 8 GB RTX 5060 running `qwen2.5-coder:7b` (`llama-server.exe 745 MiB 4.5 GiB VRAM :51520`), showing the yellow VRAM gauge, `SHARED GPU MEM` alert, AI/dev-prioritized ports (`+20 other (13 exp) · p:show all`), and live history sparklines:
 
-![localtop live Windows 11 RTX 5060 dashboard running qwen2.5-coder:7b](docs/localtop-live.png)
+![localtop live Windows 11 RTX 5060 dashboard running qwen2.5-coder:7b](https://raw.githubusercontent.com/jaimecab/localtop/main/docs/localtop-live.png)
 
 ## Usage
 
