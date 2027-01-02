@@ -127,13 +127,14 @@ pub fn execute_reap(snapshot: &Snapshot, config: &ReapConfig) -> ReapOutcome {
         }
         // Wrapper PIDs have no recorded start time. Never signal them by PID alone.
         let result = terminate_tree_checked(&[candidate.identity], &[]);
+        outcome.signals_sent.extend(result.signals_sent);
         outcome.terminated.extend(result.terminated);
         outcome.skipped_toctou.extend(result.skipped_toctou);
         outcome.protected.extend(result.protected);
         outcome.errors.extend(result.errors);
-        outcome.reclaimed_bytes = outcome
-            .reclaimed_bytes
-            .saturating_add(result.reclaimed_bytes);
+        outcome.estimated_bytes = outcome
+            .estimated_bytes
+            .saturating_add(result.estimated_bytes);
     }
 
     outcome
@@ -222,10 +223,7 @@ pub fn terminate_tree_checked(
         }
 
         match process::terminate_checked(target) {
-            Ok(()) => {
-                outcome.terminated.push(target);
-                outcome.reclaimed_bytes = outcome.reclaimed_bytes.saturating_add(bytes);
-            }
+            Ok(exited) => record_request(&mut outcome, target, bytes, exited),
             Err(err) => {
                 outcome
                     .errors
@@ -235,4 +233,29 @@ pub fn terminate_tree_checked(
     }
 
     outcome
+}
+
+fn record_request(outcome: &mut ReapOutcome, target: ProcessIdentity, bytes: u64, exited: bool) {
+    outcome.signals_sent.push(target);
+    if exited {
+        outcome.terminated.push(target);
+        outcome.estimated_bytes = outcome.estimated_bytes.saturating_add(bytes);
+    }
+}
+
+#[test]
+fn pending_exit_does_not_count_memory() {
+    let mut out = ReapOutcome::default();
+    let id = ProcessIdentity {
+        pid: 123,
+        creation_time_raw: 456,
+    };
+    record_request(&mut out, id, 100, false);
+    assert_eq!(out.signals_sent, [id]);
+    assert!(out.terminated.is_empty());
+    assert_eq!(out.estimated_bytes, 0);
+    let next = ProcessIdentity { pid: 124, ..id };
+    record_request(&mut out, next, 200, true);
+    assert_eq!(out.terminated, [next]);
+    assert_eq!(out.estimated_bytes, 200);
 }

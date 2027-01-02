@@ -380,10 +380,11 @@ impl AppState {
             apply_cfg.apply = true;
             let outcome = localtop_core::execute_reap(&self.snapshot, &apply_cfg);
             let msg = format!(
-                "Reap complete: terminated {} | TOCTOU skipped {} | reclaimed {} | errors {}.",
+                "Reap complete: signals {} | exited {} | TOCTOU skipped {} | est. RSS + swap {} | errors {}.",
+                outcome.signals_sent.len(),
                 outcome.terminated.len(),
                 outcome.skipped_toctou.len(),
-                fmt_bytes(outcome.reclaimed_bytes),
+                fmt_bytes(outcome.estimated_bytes),
                 outcome.errors.len()
             );
             self.snapshot = localtop_core::collect_with_options(&self.reap_config, self.lm_studio);
@@ -433,8 +434,9 @@ impl AppState {
                 .collect();
             let outcome = localtop_core::terminate_tree_checked(&targets, &excluded);
             let msg = format!(
-                "Kill PID {}: terminated {} | TOCTOU skipped {} | errors {}.",
+                "Kill PID {}: signals {} | exited {} | TOCTOU skipped {} | errors {}.",
                 node.pid,
+                outcome.signals_sent.len(),
                 outcome.terminated.len(),
                 outcome.skipped_toctou.len(),
                 outcome.errors.len()

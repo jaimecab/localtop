@@ -243,8 +243,13 @@ pub struct ReapOutcome {
     pub dry_run: bool,
     pub candidates: Vec<ReapCandidate>,
     pub protected: Vec<ProtectedSummary>,
+    #[serde(default)]
+    pub signals_sent: Vec<ProcessIdentity>,
+    /// Only confirmed exits.
     pub terminated: Vec<ProcessIdentity>,
     pub skipped_toctou: Vec<ProcessIdentity>,
     pub errors: Vec<String>,
-    pub reclaimed_bytes: u64,
+    /// Pre-signal RSS plus swap of confirmed exits, never measured recovery.
+    #[serde(default)]
+    pub estimated_bytes: u64,
 }

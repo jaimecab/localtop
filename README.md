@@ -208,3 +208,7 @@ Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and our sta
 ## License
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+### Reap results
+
+A successful termination request appears in `signals_sent`. Only exits confirmed by the OS within the bounded wait appear in `terminated`. An unconfirmed process may still be running. `estimated_bytes` replaces `reclaimed_bytes` and sums the earlier RSS and swap samples for confirmed exits. It cannot measure the change in available memory.

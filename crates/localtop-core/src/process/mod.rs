@@ -62,8 +62,9 @@ pub fn current_process_identity(pid: u32) -> Option<ProcessIdentity> {
     }
 }
 
+/// Ok(true) confirms exit. Ok(false) means only that the request was accepted.
 /// Bind termination to the checked identity wherever the OS supports it.
-pub(crate) fn terminate_checked(target: ProcessIdentity) -> Result<(), String> {
+pub(crate) fn terminate_checked(target: ProcessIdentity) -> Result<bool, String> {
     let pid = target.pid;
     if pid <= 1
         || pid > i32::MAX as u32
@@ -99,7 +100,14 @@ pub(crate) fn terminate_checked(target: ProcessIdentity) -> Result<(), String> {
             )
         };
         if rc == 0 {
-            Ok(())
+            let mut event = libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid descriptor, tied to the same process, bounded wait.
+            let ready = unsafe { libc::poll(&mut event, 1, 250) };
+            Ok(ready > 0 && event.revents & libc::POLLIN != 0)
         } else {
             Err(std::io::Error::last_os_error().to_string())
         }
@@ -111,7 +119,16 @@ pub(crate) fn terminate_checked(target: ProcessIdentity) -> Result<(), String> {
         }
         // SAFETY: only positive process IDs are permitted, never process groups.
         if unsafe { libc::kill(pid as i32, libc::SIGTERM) } == 0 {
-            Ok(())
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                // SAFETY: signal zero checks existence only. Permission errors are inconclusive.
+                if unsafe { libc::kill(pid as i32, 0) } == -1
+                    && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         } else {
             Err(std::io::Error::last_os_error().to_string())
         }
@@ -381,4 +398,24 @@ mod tests {
             "2025-12-30T12:00:00Z"
         );
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "manual test, terminates only its own disposable child"]
+fn disposable_child_exit() {
+    if std::env::var_os("LOCALTOP_DISPOSABLE_CHILD").is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        return;
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "disposable_child_exit"])
+        .env("LOCALTOP_DISPOSABLE_CHILD", "1")
+        .spawn()
+        .unwrap();
+    let identity = current_process_identity(child.id()).unwrap();
+    let confirmed = terminate_checked(identity);
+    let status = child.wait().unwrap();
+    assert_eq!(confirmed, Ok(true));
+    assert_eq!(status.code(), Some(1));
 }

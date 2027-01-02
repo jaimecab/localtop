@@ -351,14 +351,16 @@ pub fn current_process_identity(pid: u32) -> Option<ProcessIdentity> {
     })
 }
 
-pub(super) fn terminate_checked(target: ProcessIdentity) -> Result<(), String> {
+pub(super) fn terminate_checked(target: ProcessIdentity) -> Result<bool, String> {
     let pid = target.pid;
     if pid == 0 || pid == 4 {
         return Err(format!("refusing to terminate protected system PID {pid}"));
     }
     let handle = HandleGuard::new(unsafe {
         OpenProcess(
-            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_TERMINATE
+                | PROCESS_QUERY_LIMITED_INFORMATION
+                | windows_sys::Win32::System::Threading::PROCESS_SYNCHRONIZE,
             0,
             pid,
         )
@@ -379,6 +381,9 @@ pub(super) fn terminate_checked(target: ProcessIdentity) -> Result<(), String> {
             std::io::Error::last_os_error()
         ))
     } else {
-        Ok(())
+        // SAFETY: this is the same open, verified process handle used above.
+        Ok(unsafe {
+            windows_sys::Win32::System::Threading::WaitForSingleObject(handle.as_raw(), 250)
+        } == windows_sys::Win32::Foundation::WAIT_OBJECT_0)
     }
 }

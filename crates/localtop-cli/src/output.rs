@@ -474,9 +474,18 @@ pub fn render_reap_table(outcome: &ReapOutcome) -> String {
 
     let _ = writeln!(out, "- Candidates: {}", outcome.candidates.len());
     let _ = writeln!(out, "- Protected: {}", outcome.protected.len());
-    let _ = writeln!(out, "- Terminated: {}", outcome.terminated.len());
+    let _ = writeln!(
+        out,
+        "- Signals sent: {}\n- Confirmed exits: {}",
+        outcome.signals_sent.len(),
+        outcome.terminated.len()
+    );
     let _ = writeln!(out, "- Skipped (TOCTOU): {}", outcome.skipped_toctou.len());
-    let _ = writeln!(out, "- Reclaimed: {}", fmt_bytes(outcome.reclaimed_bytes));
+    let _ = writeln!(
+        out,
+        "- Estimated RSS + swap: {}",
+        fmt_bytes(outcome.estimated_bytes)
+    );
     let _ = writeln!(out, "- Errors: {}\n", outcome.errors.len());
 
     out.push_str("### Orphan Candidates\n\n");
@@ -543,8 +552,13 @@ pub fn render_reap_table(outcome: &ReapOutcome) -> String {
         out.push('\n');
     }
 
+    for id in &outcome.signals_sent {
+        if !outcome.terminated.contains(id) {
+            let _ = writeln!(out, "- PID {}: exit unconfirmed", id.pid);
+        }
+    }
     if !outcome.terminated.is_empty() {
-        out.push_str("### Terminated Identities\n\n");
+        out.push_str("### Confirmed Exits\n\n");
         for id in &outcome.terminated {
             let _ = writeln!(
                 out,
@@ -671,6 +685,10 @@ mod tests {
                 rss_bytes: 300 * 1024 * 1024,
                 ports: vec![],
             }],
+            signals_sent: vec![ProcessIdentity {
+                pid: 4200,
+                creation_time_raw: 999,
+            }],
             terminated: vec![ProcessIdentity {
                 pid: 4200,
                 creation_time_raw: 999,
@@ -680,7 +698,7 @@ mod tests {
                 creation_time_raw: 111,
             }],
             errors: vec![],
-            reclaimed_bytes: 200 * 1024 * 1024,
+            estimated_bytes: 200 * 1024 * 1024,
         };
 
         let rendered = render_reap_table(&outcome);
@@ -688,6 +706,6 @@ mod tests {
         assert!(rendered.contains("dead parent; CLAUDE_CODE_SESSION_ID"));
         assert!(rendered.contains("excluded: code"));
         assert!(rendered.contains("Skipped (Anti-TOCTOU)"));
-        assert!(rendered.contains("Reclaimed: 200 MiB"));
+        assert!(rendered.contains("Estimated RSS + swap: 200 MiB"));
     }
 }
